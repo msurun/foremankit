@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from .agent_lock import git_lock
-from .agy_provider import RATE_LIMIT_TEXT
 from .state import state_lock_identity, utc_day
 
 UpdateResult = TypeVar("UpdateResult")
@@ -27,8 +26,9 @@ DEFAULT_COOLDOWN_S = 1800.0
 DEFAULT_BACKOFF_S = [1800, 3600, 7200, 18000]
 PROBE_WINDOW_S = 1800
 QUOTA_TEXT = re.compile(
-    RATE_LIMIT_TEXT.pattern + r"|usage limit|hit your limit|limit reached|reached your limit|"
-    r"out of credits|insufficient credits|try again later|try again in", re.IGNORECASE,
+    r"\b(?:usage limit|hit your limit|limit reached|reached your limit|rate[ -]?limit|"
+    r"too many requests|429|quota (?:exceeded|exhausted)|out of credits|"
+    r"insufficient credits)\b", re.IGNORECASE,
 )
 NO_DAILY_LIMIT = 0
 
