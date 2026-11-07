@@ -23,6 +23,7 @@ from .agent_choice import (
 )
 from .agent_plan import PlanTask, plan_levels
 from .agent_run import AgentRunError, AgentRunJob
+from .agent_runner import RunnerError
 
 
 @dataclass(frozen=True)
@@ -337,13 +338,15 @@ def _dispatch_run(plan: _TaskPlan, state: _BatchState) -> dict[str, Any]:
     try:
         report = state.context.run_one(job)
     except AgentRunError as error:
-        return _handle_run_error(plan, str(error), state)
+        return _handle_run_error(plan, error, state)
     return _handle_run_report(plan, report, state)
 
 
-def _handle_run_error(plan: _TaskPlan, message: str, state: _BatchState) -> dict[str, Any]:
-    """Process an AgentRunError, checking if it indicates quota exhaustion."""
-    if agent_quota.is_quota_error(message):
+def _handle_run_error(plan: _TaskPlan, error: AgentRunError, state: _BatchState) -> dict[str, Any]:
+    """Keep local refusals distinct from usage limits reported by the runner."""
+    message = str(error)
+    # Refusal text may include task commands or paths containing usage-limit wording.
+    if isinstance(error.__cause__, RunnerError) and agent_quota.is_quota_error(message):
         until = _record_exhaustion(plan.runner, message, state)
         return _waiting(plan.task, plan.runner, until)
     _record_healthy(plan.runner, state)

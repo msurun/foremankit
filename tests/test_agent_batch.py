@@ -18,6 +18,7 @@ import pytest
 from foremankit.agent_batch import BatchContext, run_batch
 from foremankit.agent_plan import PlanError, PlanTask
 from foremankit.agent_run import AgentRunError, AgentRunJob
+from foremankit.agent_runner import RunnerError
 
 BATCH_TIMEOUT_S = 5
 
@@ -201,7 +202,7 @@ def test_quota_error_exhausts_runner_and_skips_second_run_while_other_runner_pas
     def fake_run_one(job: AgentRunJob) -> dict[str, Any]:
         """Return the simulated runner outcome for this batch scenario."""
         if job.runner == "agy":
-            raise AgentRunError("quota limit exceeded: rate limit (429)")
+            raise AgentRunError("quota limit exceeded: rate limit (429)") from RunnerError("429")
         return {"passed": True, "branch": "b-open", "files": []}
 
     context = _make_context(tmp_path, fake_run_one)
@@ -425,7 +426,7 @@ def test_limit_fallback_or_wait(tmp_path: Path, runner: str) -> None:
         """Return the simulated runner outcome for this batch scenario."""
         calls.append(job.runner)
         if len(calls) == 1:
-            raise AgentRunError("usage limit, try again in 2 hours")
+            raise AgentRunError("usage limit, try again in 2 hours") from RunnerError("usage limit")
         return {"passed": True}
 
     context = _make_context(tmp_path, run_one)
@@ -673,3 +674,50 @@ def test_quota_outcomes_update_fresh_state_without_losing_other_runners(tmp_path
     operations[outcome]()
     assert fresh["other"] == {"runs": 17}
     assert fresh["codex"]["strikes"] == {"healthy": 0, "exhausted": 3}[outcome]
+
+
+@pytest.mark.parametrize("message", [
+    "command not allowed: python quota.py --usage limit",
+    "empty scope: quota exceeded",
+    "private data: rate limit exceeded",
+    "runner not allowed: 429",
+    "git failure: exhausted quota exceeded",
+])
+def test_local_refusals_never_pause_the_runner(tmp_path: Path, message: str) -> None:
+    """Local validation and git failures retain their message even with limit wording."""
+    def refuse_run(job: AgentRunJob) -> dict[str, Any]:
+        """Refuse before a runner can produce a provider response."""
+        raise AgentRunError(message)
+
+    context = _make_context(tmp_path, refuse_run)
+    task = PlanTask(id="task", task_file=_create_task_file(tmp_path, "task.md"),
+                    scope=("a.py",), check="pytest", runner="codex")
+    entry = run_batch([task], context)["tasks"][0]
+    assert entry["status"] == "refused"
+    assert entry["reason"] == message
+    assert json.loads(context.state_path.read_text())["codex"]["paused_until"] == 0.0
+
+
+@pytest.mark.parametrize("reply", ["All approaches exhausted", "The quota tests failed"])
+def test_failed_replies_with_ordinary_quota_words_do_not_pause(tmp_path: Path, reply: str) -> None:
+    """Task discussion without a specific usage-limit message remains a normal failure."""
+    context = _make_context(tmp_path, lambda job: {"passed": False, "agent_reply": reply})
+    task = PlanTask(id="task", task_file=_create_task_file(tmp_path, "task.md"),
+                    scope=("a.py",), check="pytest", runner="codex")
+    entry = run_batch([task], context)["tasks"][0]
+    assert entry["status"] == "failed"
+    assert json.loads(context.state_path.read_text())["codex"]["paused_until"] == 0.0
+
+
+@pytest.mark.parametrize("reply", [
+    "You've hit your usage limit. Try again at 18:49",
+    "429 Too Many Requests", "Free usage limit reached", "rate limit exceeded",
+])
+def test_runner_usage_limit_replies_pause_the_runner(tmp_path: Path, reply: str) -> None:
+    """Specific provider limit responses still trigger the runner cooldown."""
+    context = _make_context(tmp_path, lambda job: {"passed": False, "agent_reply": reply})
+    task = PlanTask(id="task", task_file=_create_task_file(tmp_path, "task.md"),
+                    scope=("a.py",), check="pytest", runner="codex")
+    entry = run_batch([task], context)["tasks"][0]
+    assert entry["status"] == "waiting"
+    assert json.loads(context.state_path.read_text())["codex"]["paused_until"] > time.time()
