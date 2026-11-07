@@ -1,8 +1,12 @@
-"""JSON state file (toggles, quota counters, cooldowns, spend) with atomic writes."""
+"""Persist JSON state with serialized updates and atomic replacement.
+Keep CLI and server changes from overwriting each other across processes.
+"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -10,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .agent_lock import git_lock
 from .config import state_dir
 
 _LOCK = threading.Lock()
@@ -23,6 +28,32 @@ def utc_day(ts: float) -> str:
 def utc_month(ts: float) -> str:
     """Convert a Unix timestamp to a UTC month string (YYYY-MM)."""
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m")
+
+
+def state_lock_identity(path: Path) -> Path:
+    """Return a stable lock identity distinct from repository plumbing locks."""
+    resolved_name = os.path.normcase(str(path.resolve()))
+    digest = hashlib.sha256(resolved_name.encode("utf-8")).hexdigest()
+    # The helper truncates long paths, so put the full identity at the end.
+    return Path(f"foremankit-state-{digest}")
+
+
+def write_state(path: Path, data: dict[str, Any]) -> None:
+    """Replace JSON atomically; remove temporary files even when persistence fails."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.",
+            suffix=".tmp", delete=False,
+        ) as file_handle:
+            temporary_path = Path(file_handle.name)
+            json.dump(data, file_handle, indent=1)
+        # Windows requires the temporary handle to be closed before replacement.
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 class StateStore:
@@ -42,15 +73,11 @@ class StateStore:
 
     def _save(self, data: dict[str, Any]) -> None:
         """Atomically save data to the state file using a temporary file."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.path.with_suffix(f".{os.getpid()}.tmp")
-        with tmp_path.open("w", encoding="utf-8") as file_handle:
-            json.dump(data, file_handle, indent=1)
-        os.replace(tmp_path, self.path)
+        write_state(self.path, data)
 
     def update(self, fn: Callable[[dict[str, Any]], Any]) -> Any:
         """Atomically read, modify, and write the state using a provided function."""
-        with _LOCK:
+        with git_lock(state_lock_identity(self.path)):
             data = self.load()
             result = fn(data)
             self._save(data)
