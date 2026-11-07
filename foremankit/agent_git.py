@@ -9,6 +9,10 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from .agent_lock import git_lock
@@ -66,6 +70,35 @@ def delete_branch(project: Path, branch: str) -> None:
     """Delete a branch that holds nothing worth keeping."""
     with git_lock(project):
         git(["branch", "-D", branch], project)
+
+
+@contextmanager
+def integration_base(project: Path, branches: Sequence[str]) -> Iterator[str]:
+    """Keep a merged dependency commit reachable until its consumer finishes.
+
+    Raise AgentGitError on unresolved bases or merges; always remove created resources.
+    """
+    commits = [resolve_commit(project, branch) for branch in branches]
+    branch = f"agent-integration/{uuid.uuid4().hex}"
+    with tempfile.TemporaryDirectory(prefix="foremankit-integration-") as directory:
+        worktree = Path(directory) / "worktree"
+        add_worktree(project, worktree, branch, commits[0])
+        try:
+            _merge_dependencies(project, worktree, commits[1:])
+            yield resolve_commit(worktree, "HEAD")
+        finally:
+            try:
+                remove_worktree(project, worktree)
+            finally:
+                delete_branch(project, branch)
+
+
+def _merge_dependencies(project: Path, worktree: Path, commits: Sequence[str]) -> None:
+    """Merge in dependency order without resolving conflicts on the user's behalf."""
+    with git_lock(project):
+        for commit in commits:
+            # Disable signing and prompts so unattended merges need no user input.
+            git([*IDENTITY, "-c", "commit.gpgSign=false", "merge", "--no-edit", commit], worktree)
 
 
 def stage_all(worktree: Path) -> None:

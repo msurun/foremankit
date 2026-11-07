@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from foremankit import agent_git
 from foremankit.agent_batch import BatchContext, run_batch
 from foremankit.agent_plan import PlanError, PlanTask
 from foremankit.agent_run import AgentRunError, AgentRunJob
@@ -302,19 +303,68 @@ def test_summary_counts_match_all_task_statuses(tmp_path: Path) -> None:
     assert summary["quota_exhausted"] == 0
 
 
-def test_multiple_dependencies_sets_lead_decision_reason(tmp_path: Path) -> None:
-    """Verify tasks with multiple dependencies record the lead base choice in reason."""
-    f1 = _create_task_file(tmp_path, "t1.md")
-    f2 = _create_task_file(tmp_path, "t2.md")
-    f3 = _create_task_file(tmp_path, "t3.md")
-    context = _make_context(
-        tmp_path, lambda job: {"passed": True, "branch": f"b-{job.scope[0]}", "files": []}
-    )
-    t1 = PlanTask(id="t1", task_file=f1, scope=("a.py",), check="pytest")
-    t2 = PlanTask(id="t2", task_file=f2, scope=("b.py",), check="pytest")
-    t3 = PlanTask(id="t3", task_file=f3, scope=("c.py",), check="pytest", depends_on=("t1", "t2"))
-    report = run_batch([t1, t2, t3], context)
-    assert report["tasks"][2]["reason"] == "base is the branch of t1; t2 not included"
+def _commit_dependency(project: Path, branch: str, filename: str) -> None:
+    """Make an independent dependency branch without changing the main worktree."""
+    worktree = project.parent / branch
+    agent_git.add_worktree(project, worktree, branch, "HEAD")
+    try:
+        (worktree / filename).write_text(branch, encoding="utf-8")
+        agent_git.stage_all(worktree)
+        agent_git.commit_all(worktree, "HEAD", branch)
+    finally:
+        agent_git.remove_worktree(project, worktree)
+
+
+def _dependency_context(project: Path, run_one: Callable, filename: str) -> BatchContext:
+    """Create two branches from one root; a shared filename makes them conflict."""
+    agent_git.git(["init", "-q"], project)
+    agent_git.git([*agent_git.IDENTITY, "commit", "--allow-empty", "-qm", "root"], project)
+    _commit_dependency(project, "first", "first.txt")
+    _commit_dependency(project, "second", filename)
+    done = {"first": {"status": "passed", "branch": "first"},
+            "second": {"status": "passed", "branch": "second"}}
+    return BatchContext(**{**_make_context(project, run_one).__dict__, "done": done})
+
+
+def _dependency_tasks(project: Path) -> list[PlanTask]:
+    """Describe independent prerequisites and their consumer with separate scopes."""
+    filename = _create_task_file(project, "task.md")
+    return [PlanTask(id="first", task_file=filename, scope=("first.txt",), check="pytest"),
+            PlanTask(id="second", task_file=filename, scope=("second.txt",), check="pytest"),
+            PlanTask(id="consumer", task_file=filename, scope=("result.txt",), check="pytest",
+                     depends_on=("first", "second"))]
+
+
+def _assert_integration_is_removed(project: Path) -> None:
+    """Check that neither a temporary branch nor a registered worktree survives."""
+    assert not agent_git.git(["branch", "--list", "agent-integration/*"], project).strip()
+    assert agent_git.git(["worktree", "list", "--porcelain"], project).count("worktree ") == 1
+
+
+def test_all_dependency_branches_reach_the_dependent_task(tmp_path: Path) -> None:
+    """The dispatched base contains both independent changes and is cleaned afterward."""
+    def run_one(job: AgentRunJob) -> dict:
+        """Inspect the actual commit received by the dependent runner."""
+        assert agent_git.git(["show", f"{job.base}:first.txt"], tmp_path) == "first"
+        assert agent_git.git(["show", f"{job.base}:second.txt"], tmp_path) == "second"
+        return {"passed": True}
+
+    context = _dependency_context(tmp_path, run_one, "second.txt")
+    report = run_batch(_dependency_tasks(tmp_path), context)
+    assert report["tasks"][2]["status"] == "passed"
+    _assert_integration_is_removed(tmp_path)
+
+
+def test_conflicting_dependencies_refuse_the_dependent_task(tmp_path: Path) -> None:
+    """Conflicts name both dependencies without ever dispatching incomplete work."""
+    context = _dependency_context(tmp_path, lambda job: pytest.fail("consumer ran"), "first.txt")
+    report = run_batch(_dependency_tasks(tmp_path), context)
+    entry = report["tasks"][2]
+    assert entry["status"] == "refused"
+    assert "dependencies first, second" in entry["reason"]
+    assert "CONFLICT" in entry["reason"]
+    _assert_integration_is_removed(tmp_path)
+
 
 
 def test_quota_error_in_agent_reply_marks_task_quota_exhausted(tmp_path: Path) -> None:
