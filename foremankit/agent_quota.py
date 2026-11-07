@@ -8,13 +8,18 @@ import json
 import os
 import re
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+from .agent_lock import git_lock
 from .agy_provider import RATE_LIMIT_TEXT
-from .state import utc_day
+from .state import state_lock_identity, utc_day
+
+UpdateResult = TypeVar("UpdateResult")
 
 DEFAULT_MAX_PARALLEL = {"opencode": 3, "agy": 1, "codex": 1}
 DEFAULT_SLOTS = 1
@@ -63,12 +68,19 @@ def load_state(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+JSON_READ_ATTEMPTS = 3
+JSON_READ_DELAY_S = 0.05  # Seconds between incomplete legacy JSON reads.
+
+
 def _read_json(path: Path) -> Any:
-    """Retry one decoding failure in case a legacy writer is still publishing."""
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return json.loads(path.read_text(encoding="utf-8"))
+    """Allow a legacy writer time to finish, then propagate persistent decoding errors."""
+    for attempt in range(JSON_READ_ATTEMPTS):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if attempt == JSON_READ_ATTEMPTS - 1:
+                raise
+            time.sleep(JSON_READ_DELAY_S)
 
 
 def save_state(path: Path, state: dict) -> None:
@@ -86,6 +98,19 @@ def save_state(path: Path, state: dict) -> None:
         finally:
             temporary.close()
             temporary_path.unlink(missing_ok=True)
+
+
+
+def update_state(path: Path, mutate: Callable[[dict], UpdateResult]) -> UpdateResult:
+    """Serialize a fresh read, callback and atomic save; return the callback result.
+
+    Callback or publication errors propagate, releasing the lock without publishing partial state.
+    """
+    with git_lock(state_lock_identity(path)):
+        state = load_state(path)
+        result = mutate(state)
+        save_state(path, state)
+        return result
 
 
 def record_run(state: dict, runner: str, now: float) -> None:

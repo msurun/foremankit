@@ -1,10 +1,12 @@
-# tests/test_agent_quota.py
 """Tests for ForemanKit's agent_quota module.
 Covers slots, quota-error detection, state persistence, daily limits and cooldowns, with no I/O beyond tmp_path.
 """
 
 import copy
 import json
+import multiprocessing
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock
@@ -377,3 +379,86 @@ def test_readers_keep_the_complete_document_until_replacement(tmp_path, monkeypa
     monkeypatch.setattr(agent_quota.os, "replace", inspect_then_replace)
     save_state(path, {"runs": 8})
     assert load_state(path) == {"runs": 8}
+
+
+@pytest.mark.parametrize("readings, expected", [
+    (["{", "{", '{"runs": 7}'], {"runs": 7}),
+    (["{", "{", "{"], {}),
+])
+def test_json_reads_retry_twice_with_brief_delays(tmp_path, monkeypatch, readings, expected):
+    """Legacy partial writes get three bounded attempts and two short delays."""
+    read_text = Mock(side_effect=readings)
+    delay = Mock()
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr("time.sleep", delay)
+    assert agent_quota.load_state(tmp_path / "state.json") == expected
+    assert read_text.call_count == 3
+    assert delay.call_args_list == [((0.05,),), ((0.05,),)]
+
+
+BLOCKED_UPDATE_TIMEOUT_S = 0.2  # Seconds allowed to detect a blocked transaction.
+TRANSACTION_TIMEOUT_S = 10  # Bound child synchronization and cleanup in seconds.
+
+
+def _increment_in_child(path, entered, release, temporary_directory):
+    """Hold a transaction until the parent has started its competing update."""
+    tempfile.tempdir = temporary_directory
+    def increment(state):
+        """Increment only after the competing update has started."""
+        entered.set()
+        assert release.wait(TRANSACTION_TIMEOUT_S)
+        state["runs"] = state.get("runs", 0) + 1
+    agent_quota.update_state(path, increment)
+
+
+@contextmanager
+def _held_child_transaction(path):
+    """Always reap the child, including when an assertion or transaction fails."""
+    context = multiprocessing.get_context("spawn")
+    entered, release = context.Event(), context.Event()
+    child = context.Process(target=_increment_in_child, args=(path, entered, release, tempfile.gettempdir()))
+    child.start()
+    try:
+        assert entered.wait(TRANSACTION_TIMEOUT_S)
+        yield release
+        child.join(TRANSACTION_TIMEOUT_S)
+        assert child.exitcode == 0
+    finally:
+        release.set()
+        if child.is_alive():
+            child.terminate()
+        child.join(TRANSACTION_TIMEOUT_S)
+
+
+def test_concurrent_transactions_retain_both_increments(tmp_path):
+    """Separate processes serialize their fresh reads through the path lock."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from threading import Event
+
+    path = tmp_path / "quota.json"
+    started = Event()
+    def increment():
+        """Start the competing transaction on the parent process."""
+        started.set()
+        agent_quota.update_state(path, lambda state: state.update(runs=state.get("runs", 0) + 1))
+    with _held_child_transaction(path) as release, ThreadPoolExecutor() as executor:
+        pending = executor.submit(increment)
+        assert started.wait(TRANSACTION_TIMEOUT_S)
+        with pytest.raises(TimeoutError):
+            pending.result(timeout=BLOCKED_UPDATE_TIMEOUT_S)
+        release.set()
+        pending.result(timeout=TRANSACTION_TIMEOUT_S)
+    assert load_state(path) == {"runs": 2}
+
+
+def test_callback_failure_preserves_the_previous_document(tmp_path):
+    """An exception discards mutations and releases the transaction lock."""
+    path = tmp_path / "quota.json"
+    save_state(path, {"runs": 7})
+    def fail(state):
+        """Mutate the private state before rejecting the update."""
+        state["runs"] = 8
+        raise ValueError("callback failed")
+    with pytest.raises(ValueError, match="callback failed"):
+        agent_quota.update_state(path, fail)
+    assert agent_quota.update_state(path, lambda state: state["runs"]) == 7
