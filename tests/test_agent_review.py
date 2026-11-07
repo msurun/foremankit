@@ -7,9 +7,17 @@ from pathlib import Path
 import pytest
 
 from foremankit import agent_review as review_module
+from foremankit import agent_run as ar
 from foremankit import agent_switch
 from foremankit.agent_git import git
-from foremankit.agent_review import ReviewJob, choose_reviewer, parse_findings, review
+from foremankit.agent_review import (
+    ReviewJob,
+    choose_reviewer,
+    parse_findings,
+    resolve_entry,
+    review,
+)
+from foremankit.agent_run import AgentRunJob, agent_run
 from foremankit.agent_runner import RunnerResult
 from foremankit.state import StateStore
 
@@ -36,6 +44,36 @@ class FakeRunner:
         if self.edits:
             (cwd / "module.py").write_text("broken", encoding="utf-8")
         return RunnerResult(self.answer)
+
+
+class RunAuthorFakeRunner:
+    """Fake author runner that applies in-scope edits for agent-run."""
+
+    def __init__(self, name: str = "agy", model: str = "gemini-pro"):
+        """Initialize runner identity and call tracking."""
+        self.name = name
+        self.model = model
+        self.prompts: list[str] = []
+
+    def eligible(self, sensitivity: str) -> bool:
+        """Allow internal data for authoring."""
+        return True
+
+    def run(self, prompt: str, cwd: Path, timeout: float) -> RunnerResult:
+        """Write in-scope patch file satisfying tests."""
+        self.prompts.append(prompt)
+        (cwd / "module.py").write_text(
+            "VALUE = 2\ndef test_ok(): assert VALUE == 2\n", encoding="utf-8"
+        )
+        return RunnerResult("PASS ok")
+
+
+class InternalFakeRunner(FakeRunner):
+    """An independent reviewer runner eligible to receive internal data."""
+
+    def eligible(self, sensitivity: str) -> bool:
+        """Permit normal and internal data sensitivity levels."""
+        return sensitivity in ("normal", "internal")
 
 
 @pytest.fixture
@@ -186,4 +224,96 @@ def test_findings_are_sorted_high_first():
     """A lower severity finding cannot hide an urgent defect in text output."""
     answer = json.dumps([{**FINDING, "severity": "low"}, FINDING])
     assert parse_findings(answer) == [FINDING, {**FINDING, "severity": "low"}]
+
+
+def _init_repo(repo: Path) -> None:
+    """Initialize a git repository with an initial passing test file."""
+    repo.mkdir()
+    git(["init", "-q", "-b", "main"], repo)
+    git(["config", "user.email", "test@example.invalid"], repo)
+    git(["config", "user.name", "Test"], repo)
+    (repo / "module.py").write_text("VALUE = 1\ndef test_ok(): assert VALUE == 1\n", encoding="utf-8")
+    git(["add", "."], repo)
+    git(["commit", "-qm", "init"], repo)
+
+
+def _run_internal_job(repo: Path) -> dict:
+    """Run an internal agent-run job and return the execution report."""
+    author = RunAuthorFakeRunner(name="agy", model="gemini-pro")
+    job = AgentRunJob(
+        task="Update VALUE to 2",
+        project=repo,
+        scope=("module.py",),
+        check="python -m pytest -q",
+        runner="agy",
+        sensitivity="internal",
+    )
+    return agent_run(job, runner=author)
+
+
+@pytest.fixture
+def internal_run_project(tmp_path: Path, monkeypatch) -> tuple[Path, Path, dict]:
+    """Produce an internal run report through agent_run and save it to disk."""
+    scratch = tmp_path / "tmpdir"
+    scratch.mkdir()
+    monkeypatch.setattr(ar.tempfile, "gettempdir", lambda: str(scratch))
+
+    repo = tmp_path / "proj"
+    _init_repo(repo)
+    report = _run_internal_job(repo)
+    report_path = repo / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    return repo, report_path, report
+
+
+def test_standalone_report_resolution_preserves_sensitivity(internal_run_project):
+    """Resolving a standalone run report preserves its exact sensitivity field."""
+    repo, report_path, _report = internal_run_project
+    entry = resolve_entry(ReviewJob(str(report_path), repo))
+    assert entry["sensitivity"] == "internal"
+
+
+def test_automatic_reviewer_selection_excludes_opencode_for_internal_run(internal_run_project):
+    """Automatic reviewer selection must never dispatch an internal diff to opencode."""
+    repo, report_path, _report = internal_run_project
+    opencode_runner = FakeRunner("opencode")
+    runners = {"opencode": opencode_runner}
+    job = ReviewJob(str(report_path), repo, reviewer="auto")
+    result = review(job, runners=runners, config={})
+    assert result["status"] == "skipped"
+    assert opencode_runner.calls == []
+
+
+def test_explicit_opencode_selection_refuses_internal_run(internal_run_project):
+    """Explicit opencode review request must be skipped rather than leaking internal diff."""
+    repo, report_path, _report = internal_run_project
+    opencode_runner = FakeRunner("opencode")
+    runners = {"opencode": opencode_runner}
+    job = ReviewJob(str(report_path), repo, reviewer="opencode")
+    result = review(job, runners=runners, config={})
+    assert result["status"] == "skipped"
+    assert opencode_runner.calls == []
+
+
+def test_eligible_independent_reviewer_receives_internal_sensitivity(
+    internal_run_project, monkeypatch
+):
+    """An eligible reviewer of a different vendor receives AskJob with internal sensitivity."""
+    repo, report_path, _report = internal_run_project
+    codex_runner = InternalFakeRunner("codex")
+    runners = {"codex": codex_runner, "opencode": FakeRunner("opencode")}
+    captured_jobs = []
+    original_ask = review_module.agent_ask.ask
+
+    def capture_ask(job, runner):
+        """Intercept ask call to verify AskJob sensitivity without real model invocation."""
+        captured_jobs.append(job)
+        return original_ask(job, runner=runner)
+
+    monkeypatch.setattr(review_module.agent_ask, "ask", capture_ask)
+    job = ReviewJob(str(report_path), repo, reviewer="auto")
+    result = review(job, runners=runners, config={})
+    assert result["status"] == "ok"
+    assert len(captured_jobs) == 1
+    assert captured_jobs[0].sensitivity == "internal"
 
