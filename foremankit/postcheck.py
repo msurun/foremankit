@@ -260,9 +260,22 @@ class ReviewStage:
         fixed = self.router.caller.call(result["_cand"], call_ctx)
         if isinstance(fixed, str):
             return False
-        fold_costs(result, fixed)
-        result.update(_text=fixed["_text"], path=fixed["path"], preview=fixed["preview"], _ctx=call_ctx)
+        candidate = result.copy()
+        fold_costs(candidate, fixed)
+        candidate.update(_text=fixed["_text"], path=fixed["path"], preview=fixed["preview"], _ctx=call_ctx)
+        return self._publish_review_fix(result, candidate, spec)
+
+    def _publish_review_fix(self, result: dict[str, Any], candidate: dict[str, Any],
+                            spec: VerifySpec | None) -> bool:
+        """Publish verified answer metadata while retaining the costs of rejected repairs."""
         if spec:
-            result["verify_before_review"] = result.get("verify")
-            VerifyRun(self.router, result, spec).execute()
+            candidate["verify_before_review"] = result.get("verify")
+            VerifyRun(self.router, candidate, spec).execute()
+            # Verification owns disk rollback; only diagnostics and costs survive rejection.
+            result.update({field: candidate[field] for field in COST_FIELDS})
+            result.update(verify=candidate["verify"],
+                          verify_before_review=candidate["verify_before_review"])
+            if not candidate["verify"]["passed"]:
+                return False
+        result.update(candidate)
         return True
