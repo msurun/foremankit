@@ -21,8 +21,9 @@ def free_ports() -> tuple[int, int]:
 
 
 def start_host(code: str, ports: tuple[int, int], key: str = "lab-key-123"):
+    """Start an isolated host and wait until its sockets are ready."""
     states: list = []
-    host = PairingHost(code, key, {"name": "legion", "llama_port": 8080}, lambda s: states.append(s.state), ports=ports)
+    host = PairingHost(code, key, {"name": "legion", "llama_port": 8080}, lambda state: states.append(state.state), ports=ports)
     thread = threading.Thread(target=host.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 5
@@ -81,7 +82,7 @@ def test_a_wrong_code_fails_on_the_joiner_and_the_session_is_spent():
 def test_an_expired_session_stops_waiting():
     ports = free_ports()
     clock = iter([0.0, 0.0] + [10_000.0] * 50)
-    host = PairingHost("KQ7F-2MXD", "k", {"name": "legion"}, lambda s: None, clock=lambda: next(clock), ports=ports)
+    host = PairingHost("KQ7F-2MXD", "k", {"name": "legion"}, lambda state: None, clock=lambda: next(clock), ports=ports)
     assert host.run().state == "expired"
 
 
@@ -103,3 +104,20 @@ def test_store_key_adds_keeps_and_refuses_a_different_key(tmp_path: Path):
 
 def test_finding_hosts_when_nobody_listens_returns_nothing_instead_of_crashing():
     assert pairing.find_hosts(wait=0.5, port=free_ports()[0]) == []
+
+
+@pytest.mark.parametrize("messages", [
+    [b"[]"], [b"null"], [b"{}", b"[]"], [b"{}", b'{"proof":123}'],
+    [b'{"llama_port":"bad"}'], [b'{"llama_port":0}'],
+    [b'{"llama_port":65536}'], [b'{"llama_port":true}'], [b'{"llama_port":[]}'],
+])
+def test_malformed_handshakes_fail_with_a_helpful_state(monkeypatch, messages):
+    """Untrusted JSON types and invalid ports fail without escaping protocol errors."""
+    from unittest.mock import Mock
+    host = PairingHost("KQ7F-2MXD", "key", {"name": "host"}, lambda state: None)
+    monkeypatch.setattr(pairing, "read_message", Mock(side_effect=messages))
+    monkeypatch.setattr(pairing, "send_message", Mock())
+    host.hand_over(Mock(), "127.0.0.1")
+    assert host.status.state == "failed"
+    assert host.status.peer is None
+    assert "start again" in host.status.detail
