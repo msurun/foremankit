@@ -1,15 +1,19 @@
-# tests/test_agent_quota.py
 """Tests for ForemanKit's agent_quota module.
 Covers slots, quota-error detection, state persistence, daily limits and cooldowns, with no I/O beyond tmp_path.
 """
 
 import copy
 import json
+import multiprocessing
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from foremankit import agent_quota
 from foremankit.agent_quota import (
     PROBE_WINDOW_S,
     QUOTA_TEXT,
@@ -61,6 +65,15 @@ def test_nonpositive_slots_mean_no_capacity(slot_count: int) -> None:
     ("text", "expected"),
     [
         ("HTTP 429", True),
+        ("quota exhausted", True),
+        ("Free usage limit reached", True),
+        ("429 RESOURCE_EXHAUSTED: capacity", True),
+        ("You have exhausted your capacity on this model", True),
+        ("You've hit your usage limit. Try again at 18:49", True),
+        ("quota", False),
+        ("exhausted", False),
+        ("try again in 2 hours", False),
+        ("14290", False),
         ("Quota exceeded", True),
         ("rate limit", True),
         ("You've hit your usage limit. Try again in 3h 20m", True),
@@ -71,7 +84,7 @@ def test_nonpositive_slots_mean_no_capacity(slot_count: int) -> None:
         ("limit reached", True),
         ("reached your limit", True),
         ("out of credits", True),
-        ("try again later", True),
+        ("try again later", False),
         ("Here is a detailed explanation of the implementation and its tests. " * 50, False),
         ("all good", False),
         ("", False),
@@ -337,3 +350,124 @@ def test_limit_hit_is_frozen_and_message_defaults_empty():
     assert hit.message == ""
     with pytest.raises(FrozenInstanceError):
         hit.now = 2000.0
+
+
+@pytest.mark.parametrize("first_read", ["{", UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")])
+def test_a_transient_decoding_failure_is_retried(tmp_path, monkeypatch, first_read) -> None:
+    """A second complete document survives a transient partial or undecodable read."""
+    read_text = Mock(side_effect=[first_read, '{"runs": 7}'])
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert agent_quota.load_state(tmp_path / "state.json") == {"runs": 7}
+    assert read_text.call_count == 2
+
+
+def test_replacement_failure_preserves_the_previous_document(tmp_path, monkeypatch) -> None:
+    """Failed publication reports the error and removes the writer's temporary file."""
+    path = tmp_path / "state.json"
+    agent_quota.save_state(path, {"runs": 7})
+    monkeypatch.setattr(agent_quota.os, "replace", Mock(side_effect=OSError("replace failed")))
+    with pytest.raises(OSError, match="replace failed"):
+        agent_quota.save_state(path, {"runs": 8})
+    assert agent_quota.load_state(path) == {"runs": 7}
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_readers_keep_the_complete_document_until_replacement(tmp_path, monkeypatch) -> None:
+    """The destination stays unchanged while the new complete document is staged."""
+    path = tmp_path / "state.json"
+    save_state(path, {"runs": 7})
+    replace = agent_quota.os.replace
+
+    def inspect_then_replace(temporary, destination):
+        """Check the old destination before publishing the staged document."""
+        assert load_state(path) == {"runs": 7}
+        assert json.loads(Path(temporary).read_text(encoding="utf-8")) == {"runs": 8}
+        assert Path(temporary).parent == path.parent
+        replace(temporary, destination)
+
+    monkeypatch.setattr(agent_quota.os, "replace", inspect_then_replace)
+    save_state(path, {"runs": 8})
+    assert load_state(path) == {"runs": 8}
+
+
+@pytest.mark.parametrize("readings, expected", [
+    (["{", "{", '{"runs": 7}'], {"runs": 7}),
+    (["{", "{", "{"], {}),
+])
+def test_json_reads_retry_twice_with_brief_delays(tmp_path, monkeypatch, readings, expected):
+    """Legacy partial writes get three bounded attempts and two short delays."""
+    read_text = Mock(side_effect=readings)
+    delay = Mock()
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr("time.sleep", delay)
+    assert agent_quota.load_state(tmp_path / "state.json") == expected
+    assert read_text.call_count == 3
+    assert delay.call_args_list == [((0.05,),), ((0.05,),)]
+
+
+BLOCKED_UPDATE_TIMEOUT_S = 0.2  # Seconds allowed to detect a blocked transaction.
+TRANSACTION_TIMEOUT_S = 10  # Bound child synchronization and cleanup in seconds.
+
+
+def _increment_in_child(path, entered, release, temporary_directory):
+    """Hold a transaction until the parent has started its competing update."""
+    tempfile.tempdir = temporary_directory
+    def increment(state):
+        """Increment only after the competing update has started."""
+        entered.set()
+        assert release.wait(TRANSACTION_TIMEOUT_S)
+        state["runs"] = state.get("runs", 0) + 1
+    agent_quota.update_state(path, increment)
+
+
+@contextmanager
+def _held_child_transaction(path):
+    """Always reap the child, including when an assertion or transaction fails."""
+    context = multiprocessing.get_context("spawn")
+    entered, release = context.Event(), context.Event()
+    child = context.Process(target=_increment_in_child, args=(path, entered, release, tempfile.gettempdir()))
+    child.start()
+    try:
+        assert entered.wait(TRANSACTION_TIMEOUT_S)
+        yield release
+        child.join(TRANSACTION_TIMEOUT_S)
+        assert child.exitcode == 0
+    finally:
+        release.set()
+        if child.is_alive():
+            child.terminate()
+        child.join(TRANSACTION_TIMEOUT_S)
+
+
+def test_concurrent_transactions_retain_both_increments(tmp_path):
+    """Separate processes serialize their fresh reads through the path lock."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from threading import Event
+
+    path = tmp_path / "quota.json"
+    started = Event()
+    def increment():
+        """Start the competing transaction on the parent process."""
+        started.set()
+        agent_quota.update_state(path, lambda state: state.update(runs=state.get("runs", 0) + 1))
+    with _held_child_transaction(path) as release, ThreadPoolExecutor() as executor:
+        pending = executor.submit(increment)
+        assert started.wait(TRANSACTION_TIMEOUT_S)
+        with pytest.raises(TimeoutError):
+            pending.result(timeout=BLOCKED_UPDATE_TIMEOUT_S)
+        release.set()
+        pending.result(timeout=TRANSACTION_TIMEOUT_S)
+    assert load_state(path) == {"runs": 2}
+
+
+def test_callback_failure_preserves_the_previous_document(tmp_path):
+    """An exception discards mutations and releases the transaction lock."""
+    path = tmp_path / "quota.json"
+    save_state(path, {"runs": 7})
+    def fail(state):
+        """Mutate the private state before rejecting the update."""
+        state["runs"] = 8
+        raise ValueError("callback failed")
+    with pytest.raises(ValueError, match="callback failed"):
+        agent_quota.update_state(path, fail)
+    assert agent_quota.update_state(path, lambda state: state["runs"]) == 7

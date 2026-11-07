@@ -226,8 +226,11 @@ def _messages_of(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _content_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """The content blocks of a message as a list, or [] when the content is a string or malformed."""
+    """Normalize string or list content to blocks; return [] for malformed content."""
     content = message.get("content")
+    # Messages accepts plain text as shorthand for a single text block.
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
     if not isinstance(content, list):
         return []
     return [block for block in content if isinstance(block, dict)]

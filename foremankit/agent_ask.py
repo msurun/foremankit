@@ -1,17 +1,24 @@
 """`foremankit agent-ask`: ask a headless coding agent ONE read-only question about a folder.
-The answer, token counts and tool calls are read from the runner's raw JSON, and two git status reads prove the run
-changed no file: anything new or different after the run is reverted. Nothing is ever committed.
+The answer, token counts and tool calls are read from the runner's raw JSON, and content snapshots detect changes.
+Normal files and the index are restored; sensitive and large files require owner recovery.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import shutil
+import stat
+import tempfile
 import time
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
 from . import agent_codex, agent_quota, agent_switch
 from . import agent_git as vcs
+from .agent_lock import LockTimeout, git_lock
 from .agent_runner import Runner, RunnerError, RunnerResult, make_runner
 from .config import load_config
 from .state import CallLog, StateStore
@@ -22,6 +29,10 @@ PROMPT_HEADER = ("You are answering a question about the code in the current fol
 CHANGED = "the agent changed files: "
 USAGE_KEYS = ("tokens_in", "tokens_out", "tool_calls", "thinking_tokens", "cache_read_tokens", "turns")
 QUESTION_SUFFIXES = {".md", ".txt"}
+SNAPSHOT_CONTENT_LIMIT_BYTES = 5_000_000  # Retain at most 5 MB per regular file.
+HASH_CHUNK_BYTES = 64 * 1024  # Bound transient hashing memory to 64 KiB.
+SENSITIVE_PATTERNS = (".env", ".env.*", "*.key", "*.pem", "secrets/**", ".npmrc", "*.pfx")
+SENSITIVE_EXCLUSIONS = (":(exclude,glob)**/.git/**", ":(exclude,glob)**/node_modules/**")
 QUOTA_TEXT_MAX_CHARS = 300      # a real quota refusal is a short message
 
 
@@ -215,24 +226,53 @@ def _refusal(job: AskJob, runner: Runner) -> str:
 
 
 def _run(job: AskJob, runner: Runner, raw_dir: Path | None, started: float) -> dict:
-    """Run the agent between two git reads, revert any change it made and read usage from its raw output."""
-    before = _status(job.project)
+    """Guard the run with content snapshots, including runs that raise after writing."""
+    try:
+        before = _status(job.project)
+    except (OSError, vcs.AgentGitError) as error:
+        return _result(job, runner, {"error": f"snapshot failed: {error}"})
+    run = RunnerResult("")
+    failure = ""
     try:
         run = runner.run(build_prompt(job), job.project, job.timeout)
     except RunnerError as error:
-        return _result(job, runner, {"error": str(error), "seconds": _seconds(started)})
-    changed = _revert(job.project, before, _status(job.project)) if before is not None else []
-    failure = "" if _raw_answer(runner.name, run.raw) else provider_error(runner.name, run.raw)
-    extra = {"answer": "" if failure else _answer(runner.name, run), "seconds": _seconds(started),
+        failure = str(error)
+    changed, rollback_error = _cleanup(job.project, before)
+    failure = failure or _run_error(run, changed) or _provider_failure(runner.name, run)
+    extra = {"answer": "" if failure or rollback_error else _answer(runner.name, run), "seconds": _seconds(started),
              "modified_files": changed, "raw_path": _write_raw(raw_dir, job.name, run.raw),
-             "error": failure or _run_error(run, changed)}
+             "error": "; ".join(filter(None, (failure, rollback_error)))}
     return _result(job, runner, extra, parse_usage(runner.name, run.raw))
+
+
+def _provider_failure(runner_name: str, run: RunnerResult) -> str:
+    """Recovered provider events are harmless only when a successful run has an answer."""
+    if _has_recovered_answer(runner_name, run.raw):
+        return ""
+    failure = provider_error(runner_name, run.raw)
+    return failure or (run.reply if run.reply.startswith("FAIL") else "")
+
+
+
+def _has_recovered_answer(runner_name: str, raw: str) -> bool:
+    """Only answer events after the last failure recover a streaming provider."""
+    events = _events(raw)
+    errors = _provider_errors(runner_name, raw)
+    if not errors:
+        return bool(_raw_answer(runner_name, raw))
+    if runner_name == "agy":
+        return bool(_agy_response(raw))
+    last_error = max(i for i, event in enumerate(events) if event in errors)
+    later_events = "\n".join(json.dumps(event) for event in events[last_error + 1:])
+    return bool(_raw_answer(runner_name, later_events))
 
 
 def _run_error(result: RunnerResult, changed: list[str]) -> str:
     """Why the run failed after it finished: a timeout first, then the files it changed."""
     if result.timed_out:
         return "timed out"
+    if result.exit_code != 0:
+        return f"runner exited with code {result.exit_code}: {result.reply}"
     return f"{CHANGED}{', '.join(changed)}" if changed else ""
 
 
@@ -255,14 +295,21 @@ def provider_error(runner_name: str, raw: str) -> str:
     answer and the question looked successful. Limit-like errors are tagged
     `provider_limit` so the batch can stop and the quota pause can parse a reset time.
     """
-    if runner_name not in ("opencode", ""):
-        return ""
-    errors = [event for event in _events(raw) if event.get("type") == "error"]
+    errors = _provider_errors(runner_name, raw)
     if not errors:
         return ""
     message = _error_message(errors[-1]) or json.dumps(errors[-1])[:200]
     limited = "429" in json.dumps(errors[-1]) or agent_quota.is_quota_error(message)
     return f"{'provider_limit' if limited else 'provider_error'}: {message}"[:QUOTA_TEXT_MAX_CHARS]
+
+
+def _provider_errors(runner_name: str, raw: str) -> list[dict]:
+    """Normalize failed turns and agy result envelopes into provider error events."""
+    events = _events(raw)
+    if runner_name == "agy":
+        return [event for event in events if event.get("error") or
+                str(event.get("status", "")).upper() in {"FAIL", "FAILED", "FAILURE", "ERROR"}]
+    return [event for event in events if event.get("type") in {"error", "turn.failed"}]
 
 
 def _answer(runner_name: str, result: RunnerResult) -> str:
@@ -309,39 +356,205 @@ def _write_raw(raw_dir: Path | None, name: str, raw: str) -> str:
     return str(path)
 
 
-def _status(project: Path) -> dict[str, str] | None:
-    """{path: porcelain status line} of the project, or None when it is not a git repository."""
+@dataclass(frozen=True)
+class FileSnapshot:
+    """Exact file bytes or symlink target, with its original permission bits."""
+    content: bytes | str | None
+    mode: int
+    digest: str = ""
+
+
+@dataclass(frozen=True)
+class ProjectSnapshot:
+    """Working files and index bytes, plus per-path index entries for change detection."""
+    files: dict[str, FileSnapshot]
+    entries: dict[str, str]
+    index_path: Path
+    index_content: bytes | None
+    head: str | None
+
+
+def _status(project: Path) -> ProjectSnapshot | None:
+    """Capture tracked and untracked files without interpreting porcelain status text."""
     try:
-        raw = vcs.git(["status", "--porcelain", "--untracked-files=all"], project)
+        vcs.git(["rev-parse", "--show-toplevel"], project)
     except vcs.AgentGitError:
         return None
-    return {_status_path(line): line for line in raw.splitlines() if line.strip()}
+    names = vcs.git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], project)
+    names += _sensitive_names(project)
+    files = {name: _read_file(project / name) for name in set(names.split("\0"))
+             if name and ((project / name).is_file() or (project / name).is_symlink())}
+    index_path = Path(vcs.git(["rev-parse", "--git-path", "index"], project).strip())
+    index_path = index_path if index_path.is_absolute() else project / index_path
+    entries = _index_entries(project)
+    content = index_path.read_bytes() if index_path.exists() else None
+    return ProjectSnapshot(files, entries, index_path, content, _head(project))
 
 
-def _status_path(line: str) -> str:
-    """The path a porcelain status line is about (the new name for a rename)."""
-    path = line[3:] if len(line) > 3 else line.strip()
-    return path.split(" -> ")[-1].strip('"')
+def _read_file(path: Path) -> FileSnapshot:
+    """Read binary content without newline conversion, preserving symlinks as links."""
+    mode = path.lstat().st_mode
+    if stat.S_ISREG(mode) and (_is_sensitive(path) or
+                              path.stat().st_size > SNAPSHOT_CONTENT_LIMIT_BYTES):
+        return FileSnapshot(None, mode, _file_digest(path))
+    if stat.S_ISLNK(mode) and _is_sensitive(path):
+        return FileSnapshot(None, mode, hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
+    content = os.readlink(path) if stat.S_ISLNK(mode) else path.read_bytes()
+    return FileSnapshot(content, mode)
 
 
-def _revert(project: Path, before: dict[str, str], after: dict[str, str] | None) -> list[str]:
-    """Undo every path whose status line is new or different; paths that were dirty before are left alone."""
-    current = after or {}
-    changed = sorted(path for path, line in current.items() if before.get(path) != line)
-    for path in changed:
-        _revert_one(project, path, current[path])
-    return changed
+def _is_sensitive(path: Path) -> bool:
+    """Recognize sensitive names at any depth, including every secrets descendant."""
+    return "secrets" in path.parts or any(
+        fnmatchcase(path.name, pattern) for pattern in SENSITIVE_PATTERNS)
 
 
-def _revert_one(project: Path, path: str, line: str) -> None:
-    """Delete a new untracked file or restore a tracked one from the index; the report still names it."""
+def _sensitive_names(project: Path) -> str:
+    """List only matching ignored paths, pruning dependency and Git metadata trees."""
+    # Git applies pathspecs while walking; unrelated ignored file contents are never read.
+    patterns = [f":(glob)**/{pattern}" for pattern in SENSITIVE_PATTERNS]
+    return vcs.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+                    *patterns, *SENSITIVE_EXCLUSIONS], project)
+
+
+def _file_digest(path: Path) -> str:
+    """Hash large files with bounded memory, retaining no original content."""
+    digest = hashlib.sha256()
+    with path.open("rb") as file_handle:
+        while chunk := file_handle.read(HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _head(project: Path) -> str | None:
+    """Resolve HEAD, recognizing an unborn symbolic branch explicitly."""
     try:
-        if line.startswith("??"):
-            (project / path).unlink()
-        else:
-            vcs.git(["checkout", "--", path], project)
-    except (vcs.AgentGitError, OSError):
-        pass
+        return vcs.git(["rev-parse", "--verify", "HEAD"], project).strip()
+    except vcs.AgentGitError:
+        branch = vcs.git(["symbolic-ref", "HEAD"], project).strip()
+        references = vcs.git(["for-each-ref", "--format=%(refname)", branch], project)
+        if branch in references.splitlines():
+            raise vcs.AgentGitError("HEAD cannot be read; repair repository metadata") from None
+        return None
+
+
+def _index_entries(project: Path) -> dict[str, str]:
+    """Read NUL-delimited index entries so unusual path names remain intact."""
+    entries = {}
+    for entry in vcs.git(["ls-files", "--stage", "-z"], project).split("\0"):
+        if entry:
+            metadata, name = entry.split("\t", 1)
+            entries[name] = entries.get(name, "") + metadata + "\n"
+    return entries
+
+
+def _changed_paths(before: ProjectSnapshot, after: ProjectSnapshot) -> list[str]:
+    """Compare both layers: staging alone and edits with unchanged status still count."""
+    paths = before.files.keys() | after.files.keys() | before.entries.keys() | after.entries.keys()
+    return sorted(path for path in paths if before.files.get(path) != after.files.get(path)
+                  or before.entries.get(path) != after.entries.get(path))
+
+
+def _cleanup(project: Path, before: ProjectSnapshot | None) -> tuple[list[str], str]:
+    """Report cleanup errors explicitly; never claim a failed restoration succeeded."""
+    if before is None:
+        return [], ""
+    changed = []
+    try:
+        after = _status(project)
+        if after is None:
+            raise vcs.AgentGitError("repository disappeared; restore the repository metadata")
+        changed = _changed_paths(before, after)
+        head_changed = before.head != after.head
+        _revert(project, before, changed, head_changed)
+        if head_changed:
+            changed.append("HEAD")
+    except (OSError, vcs.AgentGitError, LockTimeout) as error:
+        return changed, f"rollback failed: {error}; restore owner files from the snapshot"
+    return changed, ""
+
+
+def _revert(
+    project: Path, before: ProjectSnapshot, changed: list[str], head_changed: bool = False,
+) -> None:
+    """Restore owner files, HEAD and index without checking out either owner layer."""
+    failures = []
+    # Children must disappear before an original file replaces their parent directory.
+    for name in sorted(changed, key=lambda name: len(Path(name).parts), reverse=True):
+        try:
+            if _protect_from_rollback(name, changed):
+                raise OSError("sensitive file left untouched; ask the owner to recover it")
+            _revert_one(project / name, before.files.get(name))
+        except OSError as error:
+            failures.append(f"{name}: {error}")
+    with git_lock(project):
+        if head_changed:
+            _restore_head(project, before.head)
+        if changed or head_changed:
+            _restore_index(before)
+    if failures:
+        raise OSError("; ".join(failures))
+
+
+def _protect_from_rollback(name: str, changed: list[str]) -> bool:
+    """Protect sensitive paths and ancestors whose removal would erase a secret."""
+    path = Path(name)
+    return _is_sensitive(path) or any(
+        path in Path(candidate).parents and _is_sensitive(Path(candidate))
+        for candidate in changed)
+
+
+def _restore_head(project: Path, head: str | None) -> None:
+    """Move only the ref; resetting the index would destroy staged owner changes."""
+    if head is None:
+        branch = vcs.git(["symbolic-ref", "HEAD"], project).strip()
+        vcs.git(["update-ref", "-d", branch], project)
+    else:
+        vcs.git(["update-ref", "HEAD", head], project)
+
+
+def _restore_index(before: ProjectSnapshot) -> None:
+    """Publish saved index bytes atomically from a closed sibling temporary file."""
+    if before.index_content is None:
+        before.index_path.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(dir=before.index_path.parent, delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(before.index_content)
+            temporary.close()
+            os.replace(temporary_path, before.index_path)
+        finally:
+            temporary.close()
+            temporary_path.unlink(missing_ok=True)
+
+
+def _remove_path(path: Path) -> None:
+    """Clear Windows read-only attributes before removing runner-created content."""
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path, onerror=vcs._make_writable_and_retry)
+    elif path.exists():
+        path.chmod(path.stat().st_mode | stat.S_IWRITE)
+        path.unlink()
+
+
+def _revert_one(path: Path, original: FileSnapshot | None) -> None:
+    """Restore exact owner content and modes; never invent missing large-file bytes."""
+    if original is not None and original.content is None:
+        if path.is_file() and _read_file(path) == original:
+            return
+        raise OSError("non-restorable hash-only original; recover this file from an owner backup")
+    _remove_path(path)
+    if original is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if stat.S_ISLNK(original.mode):
+        path.symlink_to(original.content)
+    else:
+        path.write_bytes(original.content)
+        path.chmod(stat.S_IMODE(original.mode))
 
 
 def _result(job: AskJob, runner: Runner | None, extra: dict, usage: dict | None = None) -> dict:
@@ -415,18 +628,23 @@ def _batch_task(batch: AskBatch, path: Path, runner: Runner | None) -> tuple[dic
     """Quota-check, ask and store one question; also returns the reason the batch must stop ("" = go on)."""
     settings = load_config()["routing"].get("agent_run", {})
     state_file = batch.state_path or agent_quota.state_path()
-    state = agent_quota.load_state(state_file)
-    now = time.time()
-    allowed, reason = agent_quota.can_start(state, batch.runner, now, settings)
+    quota = {"path": state_file, "settings": settings, "runner": batch.runner}
+    allowed, reason = agent_quota.update_state(state_file, lambda state: _reserve(state, quota))
     if not allowed:
         return _failed(batch, path.stem, reason), reason
-    agent_quota.record_run(state, batch.runner, now)
-    agent_quota.save_state(state_file, state)
     result = _ask_question(batch, path, runner)
-    quota = {"state": state, "path": state_file, "settings": settings, "runner": batch.runner}
     stopped = _quota_stop(result, quota)
     _store_result(batch.out_dir, path.stem, result)
     return result, stopped
+
+
+def _reserve(state: dict, quota: dict) -> tuple[bool, str]:
+    """Check capacity and reserve a run in the same quota transaction."""
+    now = time.time()
+    allowed, reason = agent_quota.can_start(state, quota["runner"], now, quota["settings"])
+    if allowed:
+        agent_quota.record_run(state, quota["runner"], now)
+    return allowed, reason
 
 
 def _ask_question(batch: AskBatch, path: Path, runner: Runner | None) -> dict:
@@ -449,10 +667,9 @@ def _quota_stop(result: dict, quota: dict) -> str:
     text = result["answer"] or result["error"]
     if len(text) > QUOTA_TEXT_MAX_CHARS or not agent_quota.is_quota_error(text):
         return ""     # a long answer about code that mentions "rate limit" or 429 is an answer, not a quota error
-    state, state_file = quota["state"], quota["path"]
-    agent_quota.record_quota_error(
-        state, agent_quota.LimitHit(quota["runner"], time.time(), text), quota["settings"])
-    agent_quota.save_state(state_file, state)
+    hit = agent_quota.LimitHit(quota["runner"], time.time(), text)
+    agent_quota.update_state(quota["path"], lambda state: agent_quota.record_quota_error(
+        state, hit, quota["settings"]))
     result["ok"], result["error"] = False, result["error"] or "quota error"
     return result["error"]
 

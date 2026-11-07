@@ -42,27 +42,60 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-
-import httpx
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable
 
-from foremankit.config import _read_yaml, config_dir, load_env, read_env_file, state_dir, write_env_values
-from foremankit.nodes import LEVELS, WORKERS_FILE, _addresses, _url, ensure_key, load_nodes, load_workers, self_name
+import httpx
+
+from foremankit import (
+    budget,
+    escalation,
+    model_watch,
+    pairing,
+    panel_agent_runs,
+    presets,
+    pricing,
+    upstream,
+)
 from foremankit import delegation as delegation_module
-from foremankit import budget, escalation, model_watch, pairing, panel_agent_runs, presets, pricing, upstream
+from foremankit.agent_lock import LockTimeout, _is_stale, _remove, _try_create
+from foremankit.config import (
+    _read_yaml,
+    config_dir,
+    load_env,
+    read_env_file,
+    state_dir,
+    write_env_values,
+)
+from foremankit.driver import local_drives
+from foremankit.gateway import DEFAULTS as GATEWAY_DEFAULTS
+from foremankit.gateway import (
+    LOCAL_ROLE_FILE,
+    ORCHESTRATOR_FILE,
+    local_role,
+    orchestrator_target,
+)
+from foremankit.night_run import read_night, start_night, stop_night
+from foremankit.nodes import (
+    LEVELS,
+    WORKERS_FILE,
+    _addresses,
+    _url,
+    ensure_key,
+    load_nodes,
+    load_workers,
+    self_name,
+)
 from foremankit.providers import normalize_toggle
 from foremankit.state import StateStore
-from foremankit.gateway import DEFAULTS as GATEWAY_DEFAULTS
-from foremankit.gateway import LOCAL_ROLE_FILE, ORCHESTRATOR_FILE, local_role, orchestrator_target
-from foremankit.driver import local_drives
-from foremankit.night_run import read_night, start_night, stop_night
 
 ROOT = Path(__file__).resolve().parents[1]
 LLAMA = ROOT / "llama"
 SERVER_URL = os.getenv("LLAMACPP_URL", "http://127.0.0.1:8080")
 PROBE_TIMEOUT_S = 1.0
+STATE_LOCK_WAIT_S = 30.0
+STATE_LOCK_POLL_S = 0.05
 KAGGLE_URL_VAR, KAGGLE_KEY_VAR = "FOREMANKIT_NODE_KAGGLE_LAN", "KAGGLE_LLM_KEY"   # orchestrator.yaml upstreams.kaggle
 CONTEXT_FRESH_S = 600          # the gateway's context counter older than this is not shown
 PROFILE_FIELDS = ("ctx", "tg_tok_s", "ncmoe", "threads", "kv_cache", "reasoning", "think_budget", "temp", "manual")
@@ -85,12 +118,13 @@ THINKING_LINE = re.compile(r"^thinking_by_effort:.*$", re.MULTILINE)
 MOE_NAME = re.compile(r"-A\d+B", re.IGNORECASE)   # Qwen3.6-35B-A3B, gemma-4-26B-A4B: active-parameter suffix of MoE models
 
 
-def probe(url: str) -> dict[str, Any] | None:
+def probe(url: str, key: str | None = None) -> dict[str, Any] | None:
     """JSON answer of a GET, or None when nothing answers (or the answer is not JSON).
 
     The lab key is attached when this machine has one: a llama-server started with -Share locks its endpoints, so a
-    keyless /props would return 401 and the panel would wrongly show the server as still starting."""
-    key = read_lab_key()
+    keyless /props would return 401 and the panel would wrongly show the server as still starting.
+    Pass an empty key explicitly for an external worker whose credential is absent."""
+    key = read_lab_key() if key is None else key
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     try:
         request = urllib.request.Request(url, headers=headers)
@@ -326,7 +360,7 @@ def read_lab_key() -> str | None:
 
 def write_pairing_state(state: pairing.HostState) -> None:
     """Publish the host's state for the panel (a missing file is simply 'no pairing running')."""
-    (state_dir() / PAIRING_STATE_FILE).write_text(json.dumps(state.as_dict()), encoding="utf-8")
+    publish_json(state_dir() / PAIRING_STATE_FILE, state.as_dict())
 
 
 def pairing_state() -> dict[str, Any]:
@@ -364,12 +398,26 @@ def other_hosts() -> list[dict[str, Any]]:
 def start_pairing_host() -> dict[str, Any]:
     """Create the lab key when this is the first computer of the lab, then start a two-minute pairing session in the
     background and return the code to show. The code travels to the child through the environment, not the command line."""
+    with state_lock(state_dir() / PAIRING_STATE_FILE):
+        active = pairing_state()
+        if active.get("state") == "waiting":
+            return {**active, "message": "pairing already open; use the existing code"}
+        return _start_pairing_host()
+
+
+def _start_pairing_host() -> dict[str, Any]:
+    """Replace an expired or finished session while holding the startup lock."""
     _, created = ensure_key()
     code = pairing.new_code()
     write_pairing_state(pairing.HostState(code=code, expires=time.time() + pairing.SESSION_SECONDS))
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen([sys.executable, "-m", "foremankit.panel", "pair-serve"], cwd=ROOT, creationflags=flags,
-                     env={**os.environ, "FOREMANKIT_PAIR_CODE": code}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        subprocess.Popen([sys.executable, "-m", "foremankit.panel", "pair-serve"], cwd=ROOT, creationflags=flags,
+                         env={**os.environ, "FOREMANKIT_PAIR_CODE": code},
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as problem:
+        write_pairing_state(pairing.HostState(code=code, state="failed", detail=str(problem)))
+        raise ValueError(f"Could not start pairing; retry: {problem}") from problem
     note = " (a new lab key was created on this computer)" if created else ""
     return {"message": f"pairing open for {pairing.SESSION_SECONDS // 60} minutes{note}: enter the code on the other computer",
             "code": code, "expires": time.time() + pairing.SESSION_SECONDS}
@@ -491,14 +539,21 @@ def worker_url(name: str, entry: dict[str, Any]) -> str:
     return _url(addresses[0], int(entry.get("port", 8080))) if addresses else ""
 
 
-def worker_status(url: str) -> dict[str, Any]:
+def worker_status(url: str, key: str | None = None) -> dict[str, Any]:
     """Is the server at `url` answering, and with which model (llama.cpp /props, else the OpenAI /v1/models list)."""
-    props = probe(url.rstrip("/") + "/props")
+    props = probe(url.rstrip("/") + "/props", key)
     if props is not None:
         return {"up": True, "model": props.get("model_alias") or props.get("model_path", "?")}
-    models = probe(url.rstrip("/") + "/v1/models")
+    models = probe(url.rstrip("/") + "/v1/models", key)
     listed = (models or {}).get("data") or [{}]
     return {"up": models is not None, "model": listed[0].get("id")}
+
+
+def worker_key(entry: dict[str, Any]) -> str:
+    """Resolve external credentials explicitly so an absent key never exposes the lab key."""
+    if entry.get("key_env"):
+        return os.getenv(entry["key_env"], "")
+    return read_lab_key() or ""
 
 
 def worker_enabled(name: str) -> bool:
@@ -519,7 +574,8 @@ def list_workers() -> list[dict[str, Any]]:
             url = worker_url(name, entry or {})
             rows.append({"name": name, "url": url, "accept": (entry or {}).get("accept", "private"),
                          "priority": (entry or {}).get("priority"), "editable": name in extra,
-                         "enabled": worker_enabled(name), "orchestrator": name == chosen, **worker_status(url)})
+                         "enabled": worker_enabled(name), "orchestrator": name == chosen,
+                         **worker_status(url, worker_key(entry or {}))})
     return rows
 
 
@@ -731,7 +787,7 @@ def set_budget(category: str, period: str, value: str) -> str:
     """Write one cap into routing.yaml `budget:` (an empty value = no cap, stored as null). Comments stay."""
     key = BUDGET_KEYS.get((category, period))
     if key is None:
-        raise ValueError(f"category must be delegation or orchestrator, period daily or monthly")
+        raise ValueError("category must be delegation or orchestrator, period daily or monthly")
     text_value = _checked_amount(value)
     path = config_dir() / "routing.yaml"
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -932,12 +988,25 @@ def claude_settings_path() -> Path:
     return Path(os.environ.get("FOREMANKIT_CLAUDE_SETTINGS") or Path.home() / ".claude" / "settings.json")
 
 
+def read_claude_settings() -> dict[str, Any]:
+    """Validate Claude settings before any preset side effects."""
+    path = claude_settings_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as problem:
+        raise ValueError(f"Open or repair Claude settings at {path}: {problem}") from problem
+    if not isinstance(data, dict):
+        # JSON shape errors are values the panel can report through its ValueError boundary.
+        raise ValueError(f"Repair Claude settings at {path}: expected a JSON object")  # noqa: TRY004
+    return data
+
+
 def sync_default_model(name: str) -> str:
     """Make new Claude Code conversations start on the model that fits the preset: the ForemanKit picker entry for
     local / DeepSeek / Gemini, the user's own choice again for claude. The user's value is kept in the state dir and
     restored; other keys of settings.json stay as they are. A conversation that is already open keeps its model."""
     path, backup = claude_settings_path(), state_dir() / MODEL_BACKUP_FILE
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    data = read_claude_settings()
     ours = ((_read_yaml(config_dir() / "orchestrator.yaml").get("local_models")) or GATEWAY_DEFAULTS["local_models"])[0]
     if name != "claude" and data.get("model") != ours:
         backup.write_text(json.dumps({"model": data.get("model")}), encoding="utf-8")
@@ -956,6 +1025,10 @@ def apply_preset(name: str, cwd: str = "") -> dict[str, Any]:
     """Carry out preset `name`: everything is validated first (no change on a refusal), `direct` is applied last because
     it makes VS Code reload. Returns {"message", "reload", "needs_server"}."""
     plan = plan_preset(name, cwd)
+    try:
+        read_claude_settings()
+    except ValueError as problem:
+        return {"error": str(problem), "message": str(problem), "reload": False, "needs_server": False}
     done = []
     for step in plan["steps"]:
         if step["action"] == "mode":
@@ -996,27 +1069,64 @@ def set_orchestrator(name: str) -> str:
     return f"orchestrator: {name} at {row['url']}{note}"
 
 
+@contextlib.contextmanager
+def state_lock(path: Path) -> Iterator[None]:
+    """Serialize state mutations across processes with crash recovery in the state directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_suffix(path.suffix + ".lock")
+    deadline = time.monotonic() + STATE_LOCK_WAIT_S
+    while not _try_create(lock):
+        if _is_stale(lock):
+            _remove(lock)
+        elif time.monotonic() >= deadline:
+            raise LockTimeout(f"State lock {lock} is busy; retry the panel action")
+        else:
+            time.sleep(STATE_LOCK_POLL_S)
+    try:
+        yield
+    finally:
+        _remove(lock)
+
+
+def publish_json(path: Path, data: dict[str, Any]) -> None:
+    """Replace a complete JSON document; unique siblings prevent competing writer collisions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name, suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(data, handle, indent=1)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def add_worker(name: str, url: str, accept: str = "internal", priority: int = 10) -> str:
-    """Register an extra llama-server worker (a node of the pool `llm`); replaces a worker of the same name."""
+    """Register a worker, preserving existing settings outside the submitted panel fields."""
     if not WORKER_NAME.match(name):
         raise ValueError("name: 1-32 characters, lower-case letters, digits, - and _")
     if not url.startswith(("http://", "https://")):
         raise ValueError("url must start with http:// or https:// (for example http://192.168.1.50:8080)")
     if accept not in LEVELS:
         raise ValueError(f"accept must be one of {', '.join(LEVELS)}")
-    workers = load_workers()
-    workers[name] = {"url": url.rstrip("/"), "accept": accept, "priority": int(priority)}
-    (state_dir() / WORKERS_FILE).write_text(json.dumps(workers, indent=1), encoding="utf-8")
+    with state_lock(state_dir() / WORKERS_FILE):
+        workers = load_workers()
+        workers.setdefault(name, {}).update(
+            url=url.rstrip("/"), accept=accept, priority=int(priority))
+        publish_json(state_dir() / WORKERS_FILE, workers)
     return f"worker {name} saved (accepts data up to {accept})"
 
 
 def remove_worker(name: str) -> str:
     """Remove an extra worker added in the panel; workers of nodes.yaml cannot be removed here."""
-    workers = load_workers()
-    if name not in workers:
-        raise ValueError(f"{name} is not an extra worker (workers of nodes.yaml are edited in the file)")
-    del workers[name]
-    (state_dir() / WORKERS_FILE).write_text(json.dumps(workers, indent=1), encoding="utf-8")
+    with state_lock(state_dir() / WORKERS_FILE):
+        workers = load_workers()
+        if name not in workers:
+            raise ValueError(f"{name} is not an extra worker (edit nodes.yaml for fixed workers)")
+        del workers[name]
+        publish_json(state_dir() / WORKERS_FILE, workers)
     return f"worker {name} removed"
 
 
@@ -1137,8 +1247,8 @@ def start_server(model: str, share: bool = False) -> str:
     arguments = (f"'-NoProfile','-ExecutionPolicy','Bypass','-File','\"{ps_quote(script)}\"','-Model','{ps_quote(model)}',"
                  f"'-NoMenu','-Replace'{share_flag}")
     subprocess.run(["powershell", "-NoProfile", "-Command",
-                    f"Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList {arguments} "
-                    f"-RedirectStandardOutput '{ps_quote(log)}' -RedirectStandardError '{ps_quote(log)}.err'"], check=False)
+                    (f"Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList {arguments} "
+                    f"-RedirectStandardOutput '{ps_quote(log)}' -RedirectStandardError '{ps_quote(log)}.err'")], check=False)
     shared = " shared with the lab (-Share)" if share else ""
     return f"starting {model}{shared} (log: {log}); loading takes about a minute"
 
@@ -1184,12 +1294,19 @@ def config_actions(args: argparse.Namespace) -> dict[str, Callable[[], str]]:
         "worker-add": lambda: add_worker(args.name, args.url, args.accept, args.priority),
         "worker-remove": lambda: remove_worker(args.name),
         "night-run": lambda: night_command(args),
+        **agent_config_actions(args),
+        "kaggle-set": lambda: set_kaggle(args.url, args.key),
+        "kaggle-test": test_kaggle,
+    }
+
+
+def agent_config_actions(args: argparse.Namespace) -> dict[str, Callable[[], str]]:
+    """The agent-run settings changes exposed by the panel command line."""
+    return {
         "agent-run-set": lambda: panel_agent_runs.set_agent_run(args.name or "all", args.action == "true"),
         "agent-run-resume": lambda: panel_agent_runs.resume_runner(args.name),
         "usage-refresh": lambda: panel_agent_runs.refresh_usage(),
         "usage-mark": lambda: panel_agent_runs.mark_usage(),
-        "kaggle-set": lambda: set_kaggle(args.url, args.key),
-        "kaggle-test": test_kaggle,
     }
 
 
@@ -1209,10 +1326,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default="")
     parser.add_argument("--fields", default="{}", help="profile-set: JSON object of launch parameters")
     parser.add_argument("--share", action="store_true", help="start-server: listen on the LAN with the lab key (-Share)")
-    parser.add_argument("--ip", default="")
-    parser.add_argument("--port", type=int, default=pairing.PAIRING_PORT)
-    parser.add_argument("--code", default="")
-    parser.add_argument("--replace", action="store_true", help="pair-join: replace a different lab key")
+    add_pairing_arguments(parser)
     parser.add_argument("--name", default="")
     parser.add_argument("--cwd", default="", help="orchestrator-mode: the workspace folder whose sensitivity is checked")
     parser.add_argument("--url", default="")
@@ -1224,6 +1338,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hours", type=float, default=NIGHT_HOURS, help="night-run on: hours until the run stops")
     parser.add_argument("--max", dest="max_continues", type=int, default=NIGHT_MAX_CONTINUES, help="night-run on: continue limit")
     return parser
+
+
+def add_pairing_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the pairing connection and replacement options to the panel parser."""
+    parser.add_argument("--ip", default="")
+    parser.add_argument("--port", type=int, default=pairing.PAIRING_PORT)
+    parser.add_argument("--code", default="")
+    parser.add_argument("--replace", action="store_true", help="pair-join: replace a different lab key")
 
 
 def guarded(action: Callable[..., dict[str, Any]], *args: Any) -> dict[str, Any]:

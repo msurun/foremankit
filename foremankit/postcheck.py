@@ -52,6 +52,20 @@ def handoff_task(task: str, spec: VerifySpec, failure: str) -> str:
             f"(do not repeat its mistakes):\n\n{failure[-HANDOFF_FAILURE_CHARS:]}")
 
 
+def effective_sensitivity(result: dict[str, Any], request: TaskRequest) -> str:
+    """Derive the effective data sensitivity from CallContext or task request properties."""
+    # In plain words:
+    # A task might have kind='private' while its sensitivity was left at the default 'normal'.
+    # prepare_context upgrades such tasks to 'private' CallContext sensitivity. We prefer
+    # that established CallContext sensitivity to ensure private code never leaks to clouds.
+    ctx = result.get("_ctx")
+    if isinstance(ctx, CallContext):
+        return ctx.sensitivity
+    if request.kind == "private":
+        return "private"
+    return request.sensitivity
+
+
 def verify_with_handoffs(router: Router, result: dict[str, Any], request: TaskRequest,
                          spec: VerifySpec) -> dict[str, Any]:
     """Run the check; while the author's code still fails it, hand the task with the last failure to the next source of
@@ -62,7 +76,8 @@ def verify_with_handoffs(router: Router, result: dict[str, Any], request: TaskRe
     for _ in range(int(settings.get("handoffs", DEFAULT_HANDOFFS))):
         if run.report["passed"] or run.failure is None:
             break
-        retry = replace(request, task=handoff_task(request.task, spec, run.failure))
+        task = handoff_task(request.task, spec, run.failure)
+        retry = replace(request, task=task, sensitivity=effective_sensitivity(result, request))
         try:
             following = router.run_chain(retry, exclude=(*failed, result["_cand"].key))
         except (RouterError, netguard.PrivacyError):
@@ -157,9 +172,11 @@ class VerifyRun:
             self.report["output_tail"] += f"\n(the fix request failed: {fixed})"
             return False
         self.answer = fixed["_text"]
+        self.ctx = call_ctx
         self.report["fix_rounds"] += 1
         fold_costs(self.result, fixed)
-        self.result.update(path=fixed["path"], preview=fixed["preview"], truncated=fixed["truncated"])
+        self.result.update(path=fixed["path"], preview=fixed["preview"], truncated=fixed["truncated"],
+                           _text=fixed["_text"], _ctx=call_ctx)
         return True
 
 
@@ -189,14 +206,16 @@ class ReviewStage:
 
     def run(self, result: dict[str, Any], request: TaskRequest, spec: VerifySpec | None) -> None:
         """Review the result's code; adds result["review"]."""
-        report = self.review_code(self._job(result, request, spec), exclude=self._exclusions(result))
+        sensitivity = effective_sensitivity(result, request)
+        review_request = replace(request, sensitivity=sensitivity)
+        report = self.review_code(self._job(result, review_request, spec), exclude=self._exclusions(result))
         reply = report.pop("reply", None)
         if reply:
             fold_costs(result, reply)
         actionable = review.to_fix(report["findings"], self.settings.get("fix_severities") or ["blocker"])
         report["fixed"] = False
         if actionable and int(self.settings.get("fix_rounds", 1)) > 0:
-            report["fixed"] = self._fix_after_review(result, actionable, request, spec)
+            report["fixed"] = self._fix_after_review(result, actionable, review_request, spec)
         report["findings"] = [dict(vars(finding)) for finding in report["findings"]]
         result["review"] = report
 
@@ -219,16 +238,16 @@ class ReviewStage:
 
     @staticmethod
     def _job(result: dict[str, Any], request: TaskRequest, spec: VerifySpec | None) -> ReviewJob:
-        if spec:
-            code = spec.path.read_text(encoding="utf-8")
-        else:
-            code = verify_module.extract_code(result["_text"], "") or result["_text"]
+        """Extract candidate code and prepare the review job with effective sensitivity."""
+        target = spec.target if spec else (request.verify_target or "")
+        code = verify_module.extract_code(result["_text"], target) or result["_text"]
         verify_report = result.get("verify")
         summary = ""
         if verify_report:
             summary = ("the check command passed" if verify_report["passed"]
                        else "the check command FAILED: " + verify_report["output_tail"])
-        return ReviewJob(code, request.verify_target, request.task, summary, request.sensitivity, request.allow_cost)
+        sensitivity = effective_sensitivity(result, request)
+        return ReviewJob(code, request.verify_target, request.task, summary, sensitivity, request.allow_cost)
 
     def _fix_after_review(self, result: dict[str, Any], findings: list[review.Finding], request: TaskRequest,
                           spec: VerifySpec | None) -> bool:
@@ -236,13 +255,27 @@ class ReviewStage:
         ctx: CallContext = result["_ctx"]
         messages = ctx.messages + [{"role": "assistant", "content": result["_text"]},
                                    {"role": "user", "content": review.fix_request(findings, request.verify_target)}]
-        call_ctx = replace(ctx, messages=messages, call_id=f"{result['id']}-review-fix")
+        call_ctx = replace(ctx, messages=messages, call_id=f"{result['id']}-review-fix",
+                           sensitivity=request.sensitivity)
         fixed = self.router.caller.call(result["_cand"], call_ctx)
         if isinstance(fixed, str):
             return False
-        fold_costs(result, fixed)
-        result.update(_text=fixed["_text"], path=fixed["path"], preview=fixed["preview"])
+        candidate = result.copy()
+        fold_costs(candidate, fixed)
+        candidate.update(_text=fixed["_text"], path=fixed["path"], preview=fixed["preview"], _ctx=call_ctx)
+        return self._publish_review_fix(result, candidate, spec)
+
+    def _publish_review_fix(self, result: dict[str, Any], candidate: dict[str, Any],
+                            spec: VerifySpec | None) -> bool:
+        """Publish verified answer metadata while retaining the costs of rejected repairs."""
         if spec:
-            result["verify_before_review"] = result.get("verify")
-            VerifyRun(self.router, result, spec).execute()
+            candidate["verify_before_review"] = result.get("verify")
+            VerifyRun(self.router, candidate, spec).execute()
+            # Verification owns disk rollback; only diagnostics and costs survive rejection.
+            result.update({field: candidate[field] for field in COST_FIELDS})
+            result.update(verify=candidate["verify"],
+                          verify_before_review=candidate["verify_before_review"])
+            if not candidate["verify"]["passed"]:
+                return False
+        result.update(candidate)
         return True

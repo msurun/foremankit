@@ -192,7 +192,7 @@ def test_a_fix_that_breaks_the_check_leaves_the_reviewed_version_in_place(projec
     reviewer_answer = "BLOCKER | module | weak assertion | `assert 1 + 1 == 2` | assert something else"
     author_and_reviewer(mock, reviewer_answer, CHECK_PASSES, CHECK_FAILS, CHECK_FAILS, CHECK_FAILS)
     result = delegate_with_review(make_router, cfg)
-    assert result["review"]["fixed"] and not result["verify"]["passed"]
+    assert not result["review"]["fixed"]      # the repair failed verification and was rolled back
     assert (project / "check.py").read_text(encoding="utf-8") == "assert 1 + 1 == 2\n"      # the version that had passed
 
 

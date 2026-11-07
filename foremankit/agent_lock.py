@@ -81,10 +81,16 @@ def _remove(path: Path) -> None:
 
 def _try_create(path: Path) -> bool:
     """Create the lock file exclusively and write our PID; False when somebody else holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
+    except PermissionError:
+        # Windows sharing failures mean contention only when a lock actually exists.
+        if path.exists():
+            return False
+        raise
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(str(os.getpid()))
     return True

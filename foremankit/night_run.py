@@ -12,7 +12,9 @@ from typing import Any
 from foremankit.config import state_dir
 
 from . import driver, utils
+from .agent_lock import git_lock
 from .config import load_config, load_env, refresh_live_env
+from .state import state_lock_identity, write_state
 
 local_drives = driver.local_drives
 
@@ -34,11 +36,10 @@ def read_night() -> dict[str, Any] | None:
 
 
 def _write_night(state: dict[str, Any]) -> None:
-    """Persist the state dict, ignoring OS errors."""
-    try:
-        _state_path().write_text(json.dumps(state), encoding="utf-8")
-    except OSError:
-        pass
+    """Persist state atomically under the night-state process lock."""
+    path = _state_path()
+    with git_lock(state_lock_identity(path)):
+        write_state(path, state)
 
 
 def start_night(until: float, max_continues: int, done_file: str) -> None:
@@ -54,21 +55,28 @@ def start_night(until: float, max_continues: int, done_file: str) -> None:
 
 def stop_night() -> None:
     """Disable the night run, keeping the other keys when present."""
-    state = read_night() or {"until": 0.0, "max_continues": 0, "count": 0, "done_file": ""}
-    state["enabled"] = False
-    _write_night(state)
+    path = _state_path()
+    with git_lock(state_lock_identity(path)):
+        state = read_night() or {"until": 0.0, "max_continues": 0, "count": 0, "done_file": ""}
+        state["enabled"] = False
+        write_state(path, state)
 
 
 def record_continue() -> int:
-    """Increment the continue counter and return the new value."""
-    state = read_night() or {}
-    try:
-        count = int(state.get("count", 0)) + 1
-    except (TypeError, ValueError):
-        count = 1
-    state["count"] = count
-    _write_night(state)
-    return count
+    """Increment the counter; refuse missing or unreadable state without overwriting it."""
+    path = _state_path()
+    with git_lock(state_lock_identity(path)):
+        state = read_night()
+        if state is None:
+            raise ValueError(f"Cannot continue night run: restore or restart night state at {path}")
+        try:
+            count = int(state.get("count", 0)) + 1
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Invalid night counter at {path}; restart the night run") from error
+        state["count"] = count
+        write_state(path, state)
+        return count
+
 
 def _check_kaggle_tunnel() -> bool:
     """Verify that the Kaggle upstream Cloudflare tunnel is reachable."""
@@ -76,7 +84,8 @@ def _check_kaggle_tunnel() -> bool:
     token = os.getenv("KAGGLE_LLM_KEY")
     if not url:
         return False
-    endpoint = url if "/v1" in url else f"{url.rstrip('/')}/v1/models"
+    base_url = url.rstrip("/").removesuffix("/v1")
+    endpoint = f"{base_url}/v1/models"
     return utils.ping_endpoint(endpoint, token, retries=3, backoff=0.3)
 
 

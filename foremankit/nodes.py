@@ -14,8 +14,8 @@ import socket
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 from typing import Any
+from urllib.parse import urlsplit
 
 from .config import REPO_DIR, _read_yaml, config_dir, refresh_live_env, state_dir
 from .providers import Endpoint
@@ -81,19 +81,39 @@ def _ipv4(host: str) -> str | None:
 WORKERS_FILE = "workers.json"        # extra llama-server workers added in the VS Code panel (user-level, never committed)
 
 
+WORKER_READ_ATTEMPTS = 2
+WORKER_READ_DELAY_S = 0.05  # Seconds for a legacy writer to finish publishing JSON.
+
+
 def load_workers() -> dict[str, dict[str, Any]]:
-    """Extra workers {name: {url, accept, priority, max_concurrent}} from the state dir; {} when none or unreadable."""
+    """Read optional workers, returning an empty mapping after bounded failed reads."""
+    path = state_dir() / WORKERS_FILE
+    for attempt in range(WORKER_READ_ATTEMPTS):
+        try:
+            return _read_workers(path)
+        except (OSError, ValueError):
+            # Optional worker damage must not disable routing through configured nodes.
+            if attempt < WORKER_READ_ATTEMPTS - 1:
+                time.sleep(WORKER_READ_DELAY_S)
+    return {}
+
+
+def _read_workers(path: Path) -> dict[str, dict[str, Any]]:
+    """Read worker records; corrupt state must never become an empty mutation base."""
     try:
-        data = json.loads((state_dir() / WORKERS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        # Refuse an invalid document instead of overwriting records from an empty base.
+        raise ValueError(f"Repair {path}: workers must be a JSON object")  # noqa: TRY004
+    return data
 
 
 def worker_entry(worker: dict[str, Any]) -> dict[str, Any]:
     """The nodes.yaml-style entry of an extra worker; its URL is used exactly as written (see `_url`)."""
     return {"lan": [worker["url"]], "serves": True, "accept": worker.get("accept", "internal"),
-            "priority": worker.get("priority", 10), "max_concurrent": worker.get("max_concurrent", 1)}
+            "key_env": worker.get("key_env"), "priority": worker.get("priority", 10), "max_concurrent": worker.get("max_concurrent", 1)}
 
 
 def with_workers(data: dict[str, Any]) -> dict[str, Any]:

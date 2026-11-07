@@ -1,4 +1,6 @@
-"""Tests for foremankit.agent_ask: read-only questions, usage parsing, the git guard and batches."""
+"""Tests for foremankit.agent_ask: read-only questions, usage parsing, the git guard and batches.
+Regression cases protect owner bytes and staged content from runner writes.
+"""
 from __future__ import annotations
 
 import json
@@ -41,11 +43,17 @@ def commit_all(repo: Path, files: dict[str, str], message: str = "c") -> None:
 class FakeRunner:
     """Stands in for a headless agent: writes `writes` into the folder and returns the canned raw output."""
 
-    def __init__(self, name="opencode", model="fake-model", raw="", reply="flattened reply", writes=None,
-                 allow=True, timed_out=False, raises=None):
+    def __init__(self, name="opencode", model="fake-model", raw="", reply="flattened reply",
+                 **options):
+        """Configure canned output and optional write, eligibility and failure behavior."""
         self.name, self.model, self.raw, self.reply = name, model, raw, reply
-        self.writes, self.allow, self.timed_out, self.raises = writes or {}, allow, timed_out, raises
+        self.writes = options.get("writes") or {}
+        self.allow = options.get("allow", True)
+        self.timed_out = options.get("timed_out", False)
+        self.raises = options.get("raises")
         self.calls: list[str] = []
+        self.exit_code = 0
+        self.action = lambda project: None
 
     def eligible(self, sensitivity: str) -> bool:
         """The fake may receive what `allow` says."""
@@ -55,9 +63,11 @@ class FakeRunner:
         """Record the call, write the files into `cwd` and return the canned reply."""
         self.calls.append(prompt)
         write_files(cwd, self.writes)
+        self.action(cwd)
         if self.raises:
             raise self.raises
-        return RunnerResult(self.reply, timed_out=self.timed_out, raw=self.raw)
+        return RunnerResult(self.reply, timed_out=self.timed_out, raw=self.raw,
+                            exit_code=self.exit_code)
 
 
 @pytest.fixture
@@ -259,15 +269,16 @@ def test_ask_deletes_an_untracked_file_the_agent_created(repo):
     assert git(repo, "status", "--porcelain") == ""
 
 
-def test_ask_leaves_paths_that_were_dirty_before_the_run(repo):
-    (repo / "README.md").write_text("dirty\n", encoding="utf-8")
-    (repo / "scratch.txt").write_text("before\n", encoding="utf-8")
+def test_ask_restores_paths_that_were_dirty_before_the_run(repo):
+    (repo / "README.md").write_bytes(b"dirty\n")
+    (repo / "scratch.txt").write_bytes(b"before\n")
     fake = FakeRunner(raw=oc(oc_text("answer")),
                       writes={"README.md": "agent\n", "scratch.txt": "after\n"})
     result = ask(make_job(repo), runner=fake)
-    assert result["ok"] is True and result["modified_files"] == []
-    assert (repo / "README.md").read_text(encoding="utf-8") == "agent\n"
-    assert (repo / "scratch.txt").read_text(encoding="utf-8") == "after\n"
+    assert result["ok"] is False
+    assert result["modified_files"] == ["README.md", "scratch.txt"]
+    assert (repo / "README.md").read_bytes() == b"dirty\n"
+    assert (repo / "scratch.txt").read_bytes() == b"before\n"
 
 
 def test_ask_reads_the_answer_from_agy_json(tmp_path, repo):
@@ -440,6 +451,273 @@ def test_batch_stops_at_the_provider_limit_and_reports_the_rest(repo, tmp_path):
                      state_path=tmp_path / "quota.json")
     runner = FakeRunner(raw=LIMIT_RAW)
     results = ask_batch(batch, runner=runner)
-    assert [r["ok"] for r in results] == [False] * 4
+    assert [result["ok"] for result in results] == [False] * 4
     assert len(runner.calls) == 1   # the other three never started
-    assert all(r["error"].startswith("provider_limit") for r in results)
+    assert all(result["error"].startswith("provider_limit") for result in results)
+
+
+@pytest.mark.parametrize("runner_name", ["codex", "agy", "opencode"])
+def test_nonzero_runner_exit_is_a_failure(repo, runner_name):
+    """A synthetic FAIL reply must never become a successful answer."""
+    runner = FakeRunner(name=runner_name, reply="FAIL authentication refused")
+    runner.exit_code = 1
+    result = ask(make_job(repo, runner=runner_name), runner=runner)
+    assert result["ok"] is False
+    assert result["answer"] == ""
+    assert "code 1" in result["error"] and "authentication" in result["error"]
+
+
+@pytest.mark.parametrize("runner_name, raw", [
+    ("codex", oc({"type": "turn.failed", "error": {"message": "authentication refused"}})),
+    ("agy", json.dumps({"status": "ERROR", "error": {"message": "authentication refused"}})),
+])
+def test_failed_provider_turn_without_an_answer_is_reported(repo, runner_name, raw):
+    """Zero process status does not conceal a failed provider turn."""
+    result = ask(make_job(repo), runner=FakeRunner(name=runner_name, raw=raw))
+    assert result["ok"] is False
+    assert result["answer"] == ""
+    assert "authentication refused" in result["error"]
+
+
+@pytest.mark.parametrize("runner_name, raw", [
+    ("codex", oc({"type": "turn.failed"}, {"type": "item.completed", "item": {
+        "type": "agent_message", "text": "recovered"}})),
+    ("agy", json.dumps({"status": "ERROR", "response": "recovered"})),
+])
+def test_a_successful_runner_can_recover_from_a_provider_error(repo, runner_name, raw):
+    """A final answer after a transient event remains usable."""
+    result = ask(make_job(repo), runner=FakeRunner(name=runner_name, raw=raw))
+    assert result["ok"] is True
+    assert result["answer"] == "recovered"
+
+
+def prepare_owner_edits(repo: Path, owner_state: str) -> None:
+    """Arrange owner changes in either or both git layers."""
+    if owner_state == "staged":
+        (repo / "module.py").write_bytes(b"owner staged\r\n")
+        git(repo, "add", "module.py")
+    (repo / "module.py").write_bytes(b"owner working\r\n\x00")
+
+
+@pytest.mark.parametrize("owner_state", ["unstaged", "staged", "untracked"])
+@pytest.mark.parametrize("runner_action", ["write", "delete", "stage", "raise"])
+def test_rollback_preserves_exact_owner_bytes_and_index(repo, owner_state, runner_action):
+    """Repeated edits, deletions, staging and exceptions preserve both owner layers."""
+    prepare_owner_edits(repo, owner_state)
+    path = owner_path(repo, owner_state)
+    index_path = repo / ".git" / "index"
+    original_index = index_path.read_bytes()
+    runner = make_mutating_runner(path, runner_action)
+    result = ask(make_job(repo), runner=runner)
+    assert result["ok"] is False and result["answer"] == ""
+    assert result["modified_files"] == [path]
+    assert (repo / path).read_bytes() == b"owner working\r\n\x00"
+    assert index_path.read_bytes() == original_index
+
+
+def make_mutating_runner(path: str, runner_action: str) -> FakeRunner:
+    """Build a runner that mutates a path and optionally stages, deletes or raises."""
+    runner = FakeRunner(writes={path: "runner content"})
+    if runner_action == "delete":
+        runner.action = lambda project: (project / path).unlink()
+    if runner_action == "stage":
+        runner.action = lambda project: git(project, "add", "--", path)
+    if runner_action == "raise":
+        runner.raises = RunnerError("runner failed after writing")
+    return runner
+
+
+@pytest.mark.parametrize("runner_action", ["write", "stage", "raise"])
+def test_rollback_removes_only_new_run_files(repo, runner_action):
+    """New files disappear even when staged or followed by RunnerError."""
+    (repo / "owner.txt").write_bytes(b"owner")
+    original_index = (repo / ".git" / "index").read_bytes()
+    result = ask(make_job(repo), runner=make_mutating_runner("new.txt", runner_action))
+    assert result["ok"] is False and result["answer"] == ""
+    assert result["modified_files"] == ["new.txt"]
+    assert not (repo / "new.txt").exists()
+    assert (repo / "owner.txt").read_bytes() == b"owner"
+    assert (repo / ".git" / "index").read_bytes() == original_index
+
+
+def test_rollback_failure_is_reported(repo, monkeypatch):
+    """Filesystem failures must not be described as successful restoration."""
+    def refuse_restore(path, original):
+        """Simulate a denied write during restoration."""
+        raise PermissionError("restore denied")
+    monkeypatch.setattr(aa, "_revert_one", refuse_restore)
+    result = ask(make_job(repo), runner=FakeRunner(writes={"module.py": "runner"}))
+    assert result["ok"] is False
+    assert "rollback failed" in result["error"] and "restore denied" in result["error"]
+    assert result["modified_files"] == ["module.py"]
+
+
+def owner_path(repo: Path, owner_state: str) -> str:
+    """Return the tracked path or create an existing owner untracked file."""
+    if owner_state == "untracked":
+        (repo / "owner.bin").write_bytes(b"owner working\r\n\x00")
+        return "owner.bin"
+    return "module.py"
+
+
+@pytest.mark.parametrize("runner_name", ["codex", "agy"])
+def test_a_synthetic_failure_without_output_is_reported(repo, runner_name):
+    """Malformed output must not promote a runner-generated failure to an answer."""
+    result = ask(make_job(repo), runner=FakeRunner(name=runner_name, reply="FAIL no usable output"))
+    assert result["ok"] is False
+    assert result["answer"] == ""
+    assert "no usable output" in result["error"]
+
+@pytest.mark.parametrize("message", ["boom", "429 usage limit reached"])
+def test_terminal_error_after_text_suppresses_the_answer(repo, message):
+    """Preliminary text cannot hide the terminal provider event."""
+    raw = oc(oc_text("preliminary"), {"type": "error", "error": {"message": message}})
+    result = ask(make_job(repo), runner=FakeRunner(raw=raw))
+    assert not result["ok"] and result["answer"] == ""
+
+
+def test_cleanup_snapshot_failure_suppresses_the_answer(repo, monkeypatch):
+    """An unknown change list does not make failed cleanup safe."""
+    original_status = aa._status
+    runner = FakeRunner(raw=oc(oc_text("answer")))
+    def fail_snapshot(project):
+        """Reject the post-run snapshot."""
+        raise OSError("snapshot denied")
+    runner.action = lambda project: monkeypatch.setattr(aa, "_status", fail_snapshot)
+    result = ask(make_job(repo), runner=runner)
+    monkeypatch.setattr(aa, "_status", original_status)
+    assert not result["ok"] and result["answer"] == ""
+
+
+def replace_with_directory(project: Path) -> None:
+    """Replace an owner file with a directory and child."""
+    (project / "module.py").unlink()
+    (project / "module.py").mkdir()
+    (project / "module.py" / "child").write_bytes(b"agent")
+
+
+def test_directory_replacement_restores_the_original_file(repo):
+    """Child cleanup must finish before restoring the ancestor file."""
+    original = (repo / "module.py").read_bytes()
+    runner = FakeRunner()
+    runner.action = replace_with_directory
+    result = ask(make_job(repo), runner=runner)
+    assert "rollback failed" not in result["error"]
+    assert (repo / "module.py").read_bytes() == original
+
+
+@pytest.mark.parametrize("working_change", [False, True])
+def test_agent_commit_restores_head_and_both_owner_layers(repo, working_change):
+    """Committing staged owner content still violates the read-only contract."""
+    original_head = git(repo, "rev-parse", "HEAD")
+    (repo / "module.py").write_bytes(b"staged")
+    git(repo, "add", "module.py")
+    working_content = b"working" if working_change else b"staged"
+    (repo / "module.py").write_bytes(working_content)
+    index_content = (repo / ".git" / "index").read_bytes()
+    runner = FakeRunner()
+    runner.action = lambda project: git(project, "commit", "-qm", "agent")
+    result = ask(make_job(repo), runner=runner)
+    assert not result["ok"]
+    assert git(repo, "rev-parse", "HEAD") == original_head
+    assert (repo / "module.py").read_bytes() == working_content
+    assert (repo / ".git" / "index").read_bytes() == index_content
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_large_files_use_hashes_without_reading_full_content(repo, monkeypatch, changed):
+    """Large originals remain hash-only and cannot be falsely restored."""
+    path = repo / "large.bin"
+    path.write_bytes(b"a" * 5_000_001)
+    original_read = Path.read_bytes
+    def bounded_read(target):
+        """Reject full-content reads of the large fixture."""
+        assert target != path
+        return original_read(target)
+    monkeypatch.setattr(Path, "read_bytes", bounded_read)
+    runner = FakeRunner(writes={"large.bin": "b" * 5_000_001} if changed else {})
+    result = ask(make_job(repo), runner=runner)
+    assert result["ok"] is not changed
+    assert ("non-restorable" in result["error"]) is changed
+
+
+def test_batch_post_run_quota_update_preserves_concurrent_changes(repo, tmp_path):
+    """Quota errors must mutate fresh state after the runner releases control."""
+    batch = make_batch(tmp_path, repo)
+    runner = FakeRunner(raw=LIMIT_RAW)
+    runner.action = lambda project: aa.agent_quota.update_state(
+        batch.state_path, lambda state: state.update(concurrent="preserved"))
+    ask_batch(batch, runner=runner)
+    assert aa.agent_quota.load_state(batch.state_path)["concurrent"] == "preserved"
+
+
+def test_read_only_created_file_is_removed(repo):
+    """Windows requires the read-only attribute cleared before unlink."""
+    runner = FakeRunner(writes={"new.txt": "agent"})
+    runner.action = lambda project: (project / "new.txt").chmod(0o444)
+    result = ask(make_job(repo), runner=runner)
+    assert "rollback failed" not in result["error"]
+    assert not (repo / "new.txt").exists()
+
+
+def test_index_is_restored_through_closed_sibling_replacement(repo, monkeypatch):
+    """Index publication must use replacement rather than an in-place write."""
+    replacements = []
+    original_replace = aa.os.replace
+    def record_replace(source, destination):
+        """Verify the temporary index is closed and lives beside its destination."""
+        source_path = Path(source)
+        assert source_path.parent == Path(destination).parent
+        with source_path.open("ab"):
+            pass
+        replacements.append(Path(destination).name)
+        original_replace(source, destination)
+    monkeypatch.setattr(aa.os, "replace", record_replace)
+    ask(make_job(repo), runner=FakeRunner(writes={"module.py": "agent"}))
+    assert "index" in replacements
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "private.key", "cert.pem",
+                                  "secrets/token", ".npmrc", "cert.pfx", "nested/.env"])
+def test_sensitive_ignored_overwrite_fails_without_exposing_or_restoring_content(repo, tmp_path, name):
+    """Sensitive originals are hashed and mutations remain for the owner's decision."""
+    write_files(repo, {".gitignore": "*\n", name: "owner-secret-value"})
+    runner = FakeRunner(writes={name: "agent-secret-value", "module.py": "changed"})
+    result = ask(make_job(repo), runner=runner, raw_dir=tmp_path / "raw")
+    assert result["ok"] is False and name in result["error"]
+    assert "owner-secret-value" not in json.dumps(result)
+    assert "agent-secret-value" not in json.dumps(result)
+    assert "secret-value" not in Path(result["raw_path"]).read_text(encoding="utf-8")
+    assert (repo / name).read_text(encoding="utf-8") == "agent-secret-value"
+    assert (repo / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_unchanged_sensitive_ignored_file_allows_success(repo, monkeypatch):
+    """The guard hashes a secret without retaining its bytes."""
+    write_files(repo, {".gitignore": ".env\n", ".env": "owner-secret-value"})
+    original_read = Path.read_bytes
+    def reject_secret_read(path):
+        """Forbid the content snapshot API for the sensitive fixture."""
+        assert path.name != ".env"
+        return original_read(path)
+    monkeypatch.setattr(Path, "read_bytes", reject_secret_read)
+    result = ask(make_job(repo), runner=FakeRunner())
+    assert result["ok"] is True
+
+
+def test_created_sensitive_ignored_file_is_left_for_the_owner(repo):
+    """A newly created secret fails the run without being deleted."""
+    write_files(repo, {".gitignore": ".env\n"})
+    result = ask(make_job(repo), runner=FakeRunner(writes={".env": "agent-secret"}))
+    assert result["ok"] is False and ".env" in result["error"]
+    assert (repo / ".env").read_text(encoding="utf-8") == "agent-secret"
+
+
+def test_deleted_sensitive_ignored_file_is_left_for_the_owner(repo):
+    """A removed secret fails the run without inventing recovery bytes."""
+    write_files(repo, {".gitignore": ".env\n", ".env": "owner-secret"})
+    runner = FakeRunner()
+    runner.action = lambda project: (project / ".env").unlink()
+    result = ask(make_job(repo), runner=runner)
+    assert result["ok"] is False and ".env" in result["error"]
+    assert not (repo / ".env").exists()

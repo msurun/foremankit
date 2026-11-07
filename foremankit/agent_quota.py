@@ -5,15 +5,20 @@ JSON file whose path the caller passes in.
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from .agy_provider import RATE_LIMIT_TEXT
-from .state import utc_day
+from .agent_lock import git_lock
+from .state import state_lock_identity, utc_day
+
+UpdateResult = TypeVar("UpdateResult")
 
 DEFAULT_MAX_PARALLEL = {"opencode": 3, "agy": 1, "codex": 1}
 DEFAULT_SLOTS = 1
@@ -21,8 +26,9 @@ DEFAULT_COOLDOWN_S = 1800.0
 DEFAULT_BACKOFF_S = [1800, 3600, 7200, 18000]
 PROBE_WINDOW_S = 1800
 QUOTA_TEXT = re.compile(
-    RATE_LIMIT_TEXT.pattern + r"|usage limit|hit your limit|limit reached|reached your limit|"
-    r"out of credits|insufficient credits|try again later|try again in", re.IGNORECASE,
+    r"\b(?:usage limit|hit your limit|limit reached|reached your limit|rate[ -]?limit|"
+    r"too many requests|429|quota (?:exceeded|exhausted)|resource[_ ]exhausted|exhausted your (?:quota|capacity)|out of credits|"
+    r"insufficient credits)\b", re.IGNORECASE,
 )
 NO_DAILY_LIMIT = 0
 
@@ -56,16 +62,55 @@ def is_quota_error(text: str | None) -> bool:
 def load_state(path: Path) -> dict:
     """Load the quota state, returning {} when the file is missing or corrupt."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError):
+        data = _read_json(path)
+    except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+JSON_READ_ATTEMPTS = 3
+JSON_READ_DELAY_S = 0.05  # Seconds between incomplete legacy JSON reads.
+
+
+def _read_json(path: Path) -> Any:
+    """Allow a legacy writer time to finish, then propagate persistent decoding errors."""
+    for attempt in range(JSON_READ_ATTEMPTS):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if attempt == JSON_READ_ATTEMPTS - 1:
+                raise
+            time.sleep(JSON_READ_DELAY_S)
 
 
 def save_state(path: Path, state: dict) -> None:
     """Write the quota state as JSON, creating the parent folder when needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    # Each writer owns its file; closing before replacement also works on Windows.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f"{path.name}.", delete=False,
+    ) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(json.dumps(state, indent=1))
+            temporary.close()
+            os.replace(temporary_path, path)
+        finally:
+            temporary.close()
+            temporary_path.unlink(missing_ok=True)
+
+
+
+def update_state(path: Path, mutate: Callable[[dict], UpdateResult]) -> UpdateResult:
+    """Serialize a fresh read, callback and atomic save; return the callback result.
+
+    Callback or publication errors propagate, releasing the lock without publishing partial state.
+    """
+    with git_lock(state_lock_identity(path)):
+        state = load_state(path)
+        result = mutate(state)
+        save_state(path, state)
+        return result
 
 
 def record_run(state: dict, runner: str, now: float) -> None:
