@@ -21,7 +21,7 @@ import select
 import socket
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -125,6 +125,7 @@ class HostState:
 class PairingHost:
     """Waits for one joiner for SESSION_SECONDS, answering discovery broadcasts, then gives it the lab key once."""
 
+    # codecheck: allow too-many-parameters (existing host API injects clock and socket ports for tests)
     def __init__(self, code: str, lab_key: str, me: dict[str, Any], publish: Callable[[HostState], None],
                  clock: Callable[[], float] = time.time, ports: tuple[int, int] = (DISCOVERY_PORT, PAIRING_PORT)):
         self.code, self.lab_key, self.me, self.publish, self.clock = code, lab_key, me, publish, clock
@@ -169,19 +170,42 @@ class PairingHost:
         """One session = one sealed key; then wait for the joiner's proof that it opened it."""
         connection.settimeout(CONFIRM_SECONDS)
         try:
-            hello = json.loads(read_message(connection))
-            blob = seal({"peer_key": self.lab_key, "name": self.me["name"], "llama_port": self.me.get("llama_port", 8080)},
-                        self.code)
+            hello = read_mapping(connection, "hello")
+            port = validated_port(hello.get("llama_port", 8080))
+            blob = seal({"peer_key": self.lab_key, "name": self.me["name"],
+                         "llama_port": self.me.get("llama_port", 8080)}, self.code)
             send_message(connection, blob)
-            receipt = json.loads(read_message(connection)).get("proof", "")
+            receipt = read_mapping(connection, "receipt").get("proof", "")
+            if not isinstance(receipt, str) or not receipt.isascii():
+                raise PairingError("receipt proof must be an ASCII string")
+            if not hmac.compare_digest(receipt, proof(self.code, blob)):
+                raise PairingError("wrong code entered on the other computer")
+            self.status.peer = {"name": str(hello.get("name", ip)), "ip": ip, "llama_port": port}
+            self.status.state = "paired"
         except (PairingError, ValueError, OSError) as problem:
             self.status.state, self.status.detail = "failed", f"the joiner did not finish ({problem}); start again"
-            return
-        if hmac.compare_digest(receipt, proof(self.code, blob)):
-            self.status.state = "paired"
-            self.status.peer = {"name": str(hello.get("name", ip)), "ip": ip, "llama_port": int(hello.get("llama_port", 8080))}
-        else:
-            self.status.state, self.status.detail = "failed", "wrong code entered on the other computer; start again"
+
+
+def read_mapping(connection: socket.socket, label: str) -> Mapping:
+    """Read a protocol object and reject other JSON values with an actionable error."""
+    value = json.loads(read_message(connection))
+    if not isinstance(value, Mapping):
+        raise PairingError(f"{label} must be a JSON object")
+    return value
+
+
+def validated_port(value: Any) -> int:
+    """Accept an integer TCP port in the usable range, without lossy conversion."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise PairingError("llama_port must be an integer from 1 to 65535")
+    try:
+        port = int(value)
+    except ValueError:
+        raise PairingError("llama_port must be an integer from 1 to 65535") from None
+    if not 1 <= port <= 65535:
+        raise PairingError("llama_port must be an integer from 1 to 65535")
+    return port
+
 
 
 def find_hosts(wait: float = 2.0, port: int = DISCOVERY_PORT, probes: int = 3) -> list[dict[str, Any]]:
@@ -197,8 +221,7 @@ def find_hosts(wait: float = 2.0, port: int = DISCOVERY_PORT, probes: int = 3) -
     try:
         while (left := started + wait - time.monotonic()) > 0:
             if sent < probes and time.monotonic() >= next_probe:
-                for target in ("255.255.255.255", "127.0.0.1"):
-                    sock.sendto(FIND_MAGIC, (target, port))
+                send_discovery(sock, port)
                 sent, next_probe = sent + 1, next_probe + wait / probes
             ready, _, _ = select.select([sock], [], [], min(left, 0.2))
             if ready:
@@ -206,6 +229,12 @@ def find_hosts(wait: float = 2.0, port: int = DISCOVERY_PORT, probes: int = 3) -
     finally:
         sock.close()
     return list(found.values())
+
+
+def send_discovery(sock: socket.socket, port: int) -> None:
+    """Probe the LAN and loopback so local discovery also works without broadcast delivery."""
+    for target in ("255.255.255.255", "127.0.0.1"):
+        sock.sendto(FIND_MAGIC, (target, port))
 
 
 def collect_reply(sock: socket.socket, found: dict[str, dict[str, Any]]) -> None:

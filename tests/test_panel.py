@@ -68,6 +68,7 @@ def test_status_reports_router_server_and_role(monkeypatch, tmp_path: Path):
 
 
 def write_orchestrator_yaml(folder: Path) -> Path:
+    """Write isolated orchestrator settings for panel tests."""
     path = folder / "orchestrator.yaml"
     path.write_text("port: 8081\nthinking_by_effort: {low: false, medium: false, high: true, xhigh: true, max: true}\n"
                     "language: English\n", encoding="utf-8")
@@ -117,13 +118,13 @@ def test_added_worker_becomes_a_node_of_the_pool(tmp_path: Path, monkeypatch):
     assert "garage" not in (nodes.load_nodes().get("nodes") or {})
 
 
-@pytest.mark.parametrize("name, url, accept", [
+@pytest.mark.parametrize("worker", [
     ("Bad Name", "http://h:1", "internal"), ("ok", "ftp://h", "internal"), ("ok", "http://h:1", "secret"),
 ])
-def test_invalid_worker_is_rejected(tmp_path: Path, monkeypatch, name, url, accept):
+def test_invalid_worker_is_rejected(tmp_path: Path, monkeypatch, worker):
     monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path))
     with pytest.raises(ValueError):
-        panel.add_worker(name, url, accept)
+        panel.add_worker(*worker)
 
 
 def test_workers_of_nodes_yaml_cannot_be_removed_here(tmp_path: Path, monkeypatch):
@@ -133,6 +134,7 @@ def test_workers_of_nodes_yaml_cannot_be_removed_here(tmp_path: Path, monkeypatc
 
 
 def sandbox_profiles(tmp_path: Path, monkeypatch) -> Path:
+    """Redirect model profile edits into the test folder."""
     monkeypatch.setattr(panel, "LLAMA", tmp_path)
     monkeypatch.setattr(panel, "load_profiles", lambda: (json.loads((tmp_path / "profiles.json").read_text("utf-8")), "m"))
     (tmp_path / "profiles.json").write_text("{}", encoding="utf-8")
@@ -177,10 +179,11 @@ def test_a_running_process_without_an_answer_is_reported_as_starting(monkeypatch
 
 
 def lab_with_worker(tmp_path: Path, monkeypatch, up: bool = True) -> None:
+    """Configure an isolated worker and replace live probes with a fixed status."""
     monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("FOREMANKIT_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("FOREMANKIT_NODES", raising=False)
-    monkeypatch.setattr(panel, "worker_status", lambda url: {"up": up, "model": "m" if up else None})
+    monkeypatch.setattr(panel, "worker_status", lambda url, key=None: {"up": up, "model": "m" if up else None})
     panel.add_worker("garage", "http://192.168.1.50:8080", "private", 3)
 
 
@@ -226,26 +229,37 @@ def test_worker_can_be_disabled_for_the_router_without_deleting_it(tmp_path: Pat
 def serve_fake_llama(status_after_health: int = 200):
     """A tiny llama-server stand-in on a free local port: /health and /v1/chat/completions."""
     import threading
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from http.server import HTTPServer
+
+    handler = fake_llama_handler(status_after_health)
+    server = HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def fake_llama_handler(status_after_health: int):
+    """Build the fake HTTP handler with the requested generation response status."""
+    from http.server import BaseHTTPRequestHandler
 
     class Handler(BaseHTTPRequestHandler):
+        """Serve fake llama responses for worker tests."""
         def log_message(self, *args):
-            pass
+            """Silence request logs during tests."""
 
         def do_GET(self):
+            """Answer fake health checks."""
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"{}")
 
         def do_POST(self):
+            """Return the configured fake generation result."""
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             self.send_response(status_after_health)
             self.end_headers()
             self.wfile.write(json.dumps({"usage": {"completion_tokens": 3}}).encode())
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
+    return Handler
 
 
 def test_worker_test_reports_a_working_server(tmp_path: Path, monkeypatch):
@@ -310,7 +324,7 @@ def sandboxed_installer(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(install, "CLAUDE_HOME", tmp_path / "claude")
     monkeypatch.setenv("FOREMANKIT_CONFIG_DIR", str(tmp_path))
     write_orchestrator_yaml(tmp_path)
-    monkeypatch.setattr(panel, "run_quick", lambda action, *a: "ok")
+    monkeypatch.setattr(panel, "run_quick", lambda action, *arguments: "ok")
     return vscode
 
 
@@ -372,7 +386,7 @@ def test_firewall_rules_name_the_venv_launcher_and_the_base_interpreter(monkeypa
 def test_firewall_counts_as_open_only_when_private_and_public_are_both_allowed(monkeypatch):
     monkeypatch.setattr(panel.os, "name", "nt")
     for output, expected in (("Private,Public", True), ("Private", False), ("Public", False), ("", False)):
-        monkeypatch.setattr(panel.subprocess, "run", lambda *a, _o=output, **k: type("R", (), {"stdout": _o})())
+        monkeypatch.setattr(panel.subprocess, "run", lambda *arguments, _o=output, **keywords: type("R", (), {"stdout": _o})())
         assert panel.pair_firewall_open() is expected
 
 
@@ -408,6 +422,7 @@ def test_apply_preset_external_sets_role_then_direct(monkeypatch, tmp_path: Path
     """The external preset sets the local role, then turns the router on (direct off), and reports reload."""
     monkeypatch.setenv("FOREMANKIT_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(panel, "read_claude_settings", dict)
     calls: list[tuple] = []
     monkeypatch.setattr(panel, "sync_default_model", lambda name: None)
     monkeypatch.setattr(panel, "direct_mode", lambda: True)
@@ -492,6 +507,7 @@ def test_probe_sends_the_lab_key_so_a_shared_server_is_not_reported_as_starting(
     seen: dict = {}
 
     def fake_urlopen(request, timeout=None):
+        """Capture the credential sent by a lab probe."""
         seen["authorization"] = request.get_header("Authorization")
         raise urllib.error.HTTPError(request.full_url, 401, "unauthorized", {}, None)
 
@@ -506,14 +522,13 @@ def test_prices_status_shows_phase_price_now_and_the_announced_change(monkeypatc
     monkeypatch.setenv("FOREMANKIT_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "state").mkdir()
-    (tmp_path / "orchestrator.yaml").write_text("upstreams:\n  deepseek: {models: {sonnet: pro}}\n  gemini: {models: {sonnet: flash}}\n", encoding="utf-8")
+    write_price_upstreams(tmp_path)
     (tmp_path / "providers.yaml").write_text(
         "providers:\n  deepseek:\n    price_schedule: {peak_utc_hours: [[1, 4]], peak_weekdays: [0, 1, 2, 3, 4], off_peak_factor: 0.5}\n"
         "    models:\n      pro: {id: ds-pro, price: {input_miss: 2.0, input_hit: 0.1, output: 4.0}}\n"
         "  gemini:\n    models:\n      flash:\n        id: g-flash\n        price: {input_miss: 1.0, input_hit: 0.1, output: 5.0}\n"
         "        price_from: {\"2027-01-01\": {input_miss: 2.0, input_hit: 0.2, output: 10.0}}\n", encoding="utf-8")
-    (tmp_path / "state" / "orchestrator_tier.json").write_text(
-        json.dumps({"mode": "deepseek", "tier": "cheap", "alias": "flash", "time": 1_000_000.0}), encoding="utf-8")
+    write_price_tier(tmp_path)
     saturday = datetime(2026, 10, 24, 2, 0, tzinfo=timezone.utc).timestamp()
     result = panel.prices_status(now=saturday)
     deepseek, gemini = result["providers"]
@@ -544,6 +559,7 @@ def test_prices_status_lists_models_cheapest_first_by_blended_price(monkeypatch,
 def test_a_used_up_orchestrator_budget_is_a_panel_issue_with_a_way_back_to_claude(monkeypatch, tmp_path: Path):
     """While DeepSeek/Gemini orchestrate and their own cap is passed, the panel says so; delegation spend is irrelevant."""
     import time as time_module
+
     from foremankit import budget
     monkeypatch.setenv("FOREMANKIT_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path / "state"))
@@ -604,7 +620,7 @@ def test_escalation_modes_offer_auto_plus_the_provider_aliases(monkeypatch: pyte
         "providers:\n  gemini:\n    models:\n"
         "      flash: {id: g-flash}\n      lite31: {id: g-lite}\n      pro: {id: g-pro}\n",
         encoding="utf-8")
-    assert [m["name"] for m in panel.escalation_modes("gemini")] == ["auto", "flash", "lite31", "pro"]
+    assert [mode["name"] for mode in panel.escalation_modes("gemini")] == ["auto", "flash", "lite31", "pro"]
 
 
 def test_agent_runs_actions_switch_and_report(capsys):
@@ -635,3 +651,185 @@ def test_agent_run_resume_cli(tmp_path, monkeypatch, capsys):
     assert entry["probing"] and entry["strikes"] == 3 and entry["retry_at"] == 0
     panel.main(["agent-run-resume", "--name", "unknown"])
     assert json.loads(capsys.readouterr().out)["message"].startswith("not done:")
+
+
+@pytest.fixture
+def pairing_start(monkeypatch, tmp_path):
+    """Isolate startup state and prevent child processes or real key changes."""
+    from unittest.mock import Mock
+    monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(panel, "ensure_key", lambda: ("unused", False))
+    process = Mock()
+    monkeypatch.setattr(panel.subprocess, "Popen", process)
+    return process
+
+
+def test_repeated_startup_preserves_the_active_session(pairing_start):
+    """Repeated requests display the original code and launch one listener."""
+    first = panel.start_pairing_host()
+    second = panel.start_pairing_host()
+    assert first["code"] == second["code"]
+    pairing_start.assert_called_once()
+
+
+def test_concurrent_startup_preserves_one_session(pairing_start):
+    """Concurrent panel calls share the reservation made before spawning a child."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(panel.start_pairing_host)
+        second = executor.submit(panel.start_pairing_host)
+    assert first.result()["code"] == second.result()["code"]
+    pairing_start.assert_called_once()
+
+
+def test_expired_pairing_is_replaced_explicitly(pairing_start):
+    """An elapsed session permits a new code and one new process."""
+    panel.write_pairing_state(panel.pairing.HostState(code="old", expires=0))
+    result = panel.start_pairing_host()
+    assert result["code"] != "old"
+    pairing_start.assert_called_once()
+
+
+def test_failed_process_start_publishes_failure(pairing_start):
+    """A spawn failure does not leave a phantom active session."""
+    pairing_start.side_effect = OSError("cannot spawn")
+    with pytest.raises(ValueError, match="Could not start pairing"):
+        panel.start_pairing_host()
+    assert panel.pairing_state()["state"] == "failed"
+
+
+def test_concurrent_worker_additions_preserve_unrelated_records(monkeypatch, tmp_path):
+    """The complete read-modify-write is serialized, including two additions."""
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path))
+    panel.add_worker("original", "http://original")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(panel.add_worker, "first", "http://first")
+        second = executor.submit(panel.add_worker, "second", "http://second")
+    first.result()
+    second.result()
+    assert set(panel.load_workers()) == {"original", "first", "second"}
+
+
+def test_concurrent_worker_removal_preserves_additions(monkeypatch, tmp_path):
+    """Removing one record cannot overwrite another panel's addition."""
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path))
+    panel.add_worker("original", "http://original")
+    panel.add_worker("removed", "http://removed")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        added = executor.submit(panel.add_worker, "added", "http://added")
+        removed = executor.submit(panel.remove_worker, "removed")
+    added.result()
+    removed.result()
+    assert set(panel.load_workers()) == {"original", "added"}
+
+
+def test_worker_publication_replaces_a_unique_complete_sibling(monkeypatch, tmp_path):
+    """Readers see the old JSON until a complete unique temporary file replaces it."""
+    from unittest.mock import Mock
+    path = tmp_path / "workers.json"
+    path.write_text('{"old":{}}', encoding="utf-8")
+    complete_documents = []
+    replace = Mock(side_effect=lambda source, target: complete_documents.append(
+        json.loads(source.read_text(encoding="utf-8"))))
+    monkeypatch.setattr(panel.os, "replace", replace)
+    panel.publish_json(path, {"new": {}})
+    source, target = replace.call_args.args
+    assert target == path and source.parent == path.parent and source != path
+    assert json.loads(path.read_text(encoding="utf-8")) == {"old": {}}
+    assert not source.exists()
+    assert complete_documents == [{"new": {}}]
+
+
+@pytest.mark.parametrize("contents", [None, "{", "[]", "null", '"text"'])
+def test_invalid_settings_refuse_presets_before_any_side_effect(monkeypatch, tmp_path, contents):
+    """Missing, damaged and non-object settings leave all preset steps untouched."""
+    from unittest.mock import Mock
+    settings = tmp_path / "settings.json"
+    monkeypatch.setenv("FOREMANKIT_CLAUDE_SETTINGS", str(settings))
+    prepare_settings(settings, contents)
+    monkeypatch.setattr(panel, "plan_preset", lambda *args: {"steps": [{"action": "mode", "value": "local"}]})
+    change = Mock()
+    monkeypatch.setattr(panel, "set_orchestrator_mode", change)
+    monkeypatch.setattr(panel, "set_role", change)
+    monkeypatch.setattr(panel, "set_direct_mode", change)
+    monkeypatch.setattr(panel, "sync_default_model", change)
+    result = panel.apply_preset("external")
+    assert "settings" in result["message"] and result["reload"] is False
+    change.assert_not_called()
+
+
+def prepare_settings(path: Path, contents: str | None) -> None:
+    """Create a settings fixture only when the case represents an existing file."""
+    if contents is not None:
+        path.write_text(contents, encoding="utf-8")
+
+
+@pytest.mark.parametrize("worker_secret", ["worker-secret", ""])
+def test_external_worker_probes_use_only_the_workers_credential(monkeypatch, worker_secret):
+    """Both fallback requests use the external key, including when it is absent."""
+    from unittest.mock import Mock
+    monkeypatch.setenv("FOREMANKIT_PEER_KEY", "lab-secret")
+    configure_worker_secret(monkeypatch, worker_secret)
+    opener = Mock(side_effect=OSError("offline"))
+    monkeypatch.setattr(panel.urllib.request, "urlopen", opener)
+    panel.worker_status("http://external", panel.worker_key({"key_env": "TEST_WORKER_KEY"}))
+    first, second = opener.call_args_list
+    assert first.args[0].get_header("Authorization") == expected_header(worker_secret)
+    assert second.args[0].get_header("Authorization") == expected_header(worker_secret)
+    assert first.args[0].full_url.endswith("/props")
+    assert second.args[0].full_url.endswith("/v1/models")
+
+
+def expected_header(secret: str) -> str | None:
+    """Express the protocol's absent-key behavior without branching inside a test."""
+    return f"Bearer {secret}" if secret else None
+
+
+def test_partial_worker_reads_are_retried_once(monkeypatch, tmp_path):
+    """A transient incomplete JSON read must not turn into an empty worker registry."""
+    from unittest.mock import Mock
+
+    from foremankit import nodes
+    reader = Mock(side_effect=[ValueError("partial JSON"), {"kept": {}}])
+    monkeypatch.setattr(nodes, "_read_workers", reader)
+    assert nodes.load_workers() == {"kept": {}}
+    assert reader.call_count == 2
+
+
+def write_price_upstreams(folder: Path) -> None:
+    """Provide isolated upstream model aliases for the price status fixture."""
+    (folder / "orchestrator.yaml").write_text(
+        "upstreams:\n  deepseek: {models: {sonnet: pro}}\n  gemini: {models: {sonnet: flash}}\n",
+        encoding="utf-8")
+
+
+def configure_worker_secret(monkeypatch, secret: str) -> None:
+    """Exercise an actually absent environment variable as well as a configured key."""
+    monkeypatch.delenv("TEST_WORKER_KEY", raising=False)
+    if secret:
+        monkeypatch.setenv("TEST_WORKER_KEY", secret)
+
+
+def write_price_tier(tmp_path: Path) -> None:
+    """Provide a dated tier record to check freshness in the panel status."""
+    (tmp_path / "state" / "orchestrator_tier.json").write_text(
+        json.dumps({"mode": "deepseek", "tier": "cheap", "alias": "flash", "time": 1_000_000.0}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("worker_secret", ["worker-secret", ""])
+def test_worker_listing_selects_the_configured_external_key(monkeypatch, worker_secret):
+    """Panel worker listing carries the configured key through to both HTTP probes."""
+    from unittest.mock import Mock
+    monkeypatch.setenv("FOREMANKIT_PEER_KEY", "lab-secret")
+    configure_worker_secret(monkeypatch, worker_secret)
+    monkeypatch.setattr(panel, "load_nodes", lambda: {"nodes": {
+        "external": {"lan": ["http://external"], "key_env": "TEST_WORKER_KEY"}}})
+    monkeypatch.setattr(panel, "self_name", lambda nodes: "self")
+    opener = Mock(side_effect=OSError("offline"))
+    monkeypatch.setattr(panel.urllib.request, "urlopen", opener)
+    assert panel.list_workers()[0]["up"] is False
+    first, second = opener.call_args_list
+    assert first.args[0].get_header("Authorization") == expected_header(worker_secret)
+    assert second.args[0].get_header("Authorization") == expected_header(worker_secret)
