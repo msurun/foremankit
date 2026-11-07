@@ -238,7 +238,7 @@ def _without_marked(entries: list, mark: str) -> list:
     for entry in entries:
         remaining_hooks = [hook for hook in entry.get("hooks", [])
                            if mark not in hook.get("command", "")]
-        if remaining_hooks:
+        if remaining_hooks or not entry.get("hooks"):
             kept.append({**entry, "hooks": remaining_hooks})
     return kept
 
