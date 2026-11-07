@@ -1072,6 +1072,7 @@ def set_orchestrator(name: str) -> str:
 @contextlib.contextmanager
 def state_lock(path: Path) -> Iterator[None]:
     """Serialize state mutations across processes with crash recovery in the state directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix(path.suffix + ".lock")
     deadline = time.monotonic() + STATE_LOCK_WAIT_S
     while not _try_create(lock):
@@ -1089,6 +1090,7 @@ def state_lock(path: Path) -> Iterator[None]:
 
 def publish_json(path: Path, data: dict[str, Any]) -> None:
     """Replace a complete JSON document; unique siblings prevent competing writer collisions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
@@ -1102,7 +1104,7 @@ def publish_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def add_worker(name: str, url: str, accept: str = "internal", priority: int = 10) -> str:
-    """Register an extra llama-server worker (a node of the pool `llm`); replaces a worker of the same name."""
+    """Register a worker, preserving existing settings outside the submitted panel fields."""
     if not WORKER_NAME.match(name):
         raise ValueError("name: 1-32 characters, lower-case letters, digits, - and _")
     if not url.startswith(("http://", "https://")):
@@ -1111,7 +1113,8 @@ def add_worker(name: str, url: str, accept: str = "internal", priority: int = 10
         raise ValueError(f"accept must be one of {', '.join(LEVELS)}")
     with state_lock(state_dir() / WORKERS_FILE):
         workers = load_workers()
-        workers[name] = {"url": url.rstrip("/"), "accept": accept, "priority": int(priority)}
+        workers.setdefault(name, {}).update(
+            url=url.rstrip("/"), accept=accept, priority=int(priority))
         publish_json(state_dir() / WORKERS_FILE, workers)
     return f"worker {name} saved (accepts data up to {accept})"
 

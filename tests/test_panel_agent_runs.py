@@ -272,3 +272,21 @@ def test_status_keeps_owner_verdicts_separate_from_model_reviews():
          "counts_by_severity": {"high": 0, "medium": 0, "low": 0}}]
     assert status["reviews"]["agy/flash_high"]["reviews"] == 1
     assert status["review_text"] == "agy/flash_high: 1 reviews, clean 100%, fixed 0, rejected 0, blockers 0"
+
+
+def test_resume_preserves_updates_committed_before_the_quota_transaction(tmp_path, monkeypatch):
+    """A counter update at transaction entry survives clearing the pause."""
+    quota = panel_agent_runs.agent_quota
+    path = tmp_path / "quota.json"
+    monkeypatch.setattr(quota, "state_path", lambda: path)
+    quota.save_state(path, {"agy": {"runs": 1, "strikes": 1, "paused_until": NOW}})
+    update_state = quota.update_state
+
+    def update_after_competing_writer(target, mutate):
+        """Commit competing quota changes before the resume transaction reads."""
+        update_state(target, lambda state: state["agy"].update(runs=2, strikes=3))
+        return update_state(target, mutate)
+
+    monkeypatch.setattr(quota, "update_state", update_after_competing_writer)
+    panel_agent_runs.resume_runner("agy", NOW)
+    assert quota.load_state(path)["agy"] == {"runs": 2, "strikes": 3, "paused_until": 0}

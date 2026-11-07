@@ -150,9 +150,7 @@ def resume_runner(runner: str, now: float | None = None) -> str:
     if runner not in agent_switch.RUNNERS:
         return f"not done: unknown runner: {runner}"
     path = agent_quota.state_path()
-    state = agent_quota.load_state(path)
-    agent_quota.clear_pause(state, runner)
-    agent_quota.save_state(path, state)
+    agent_quota.update_state(path, lambda state: agent_quota.clear_pause(state, runner))
     return f"pause cleared: {runner} (the next run is a probe)"
 
 
