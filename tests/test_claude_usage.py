@@ -1,8 +1,11 @@
-"""Tests for foremankit.claude_usage: parsing, discovery, caching, and reports."""
+"""Test Claude usage parsing, discovery, caching, and reports.
+Protect persisted readings and baselines against competing updates.
+"""
 
 from __future__ import annotations
 
 import json
+import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Lock
@@ -296,3 +299,47 @@ def test_same_process_saves_use_distinct_temporary_files(tmp_path, monkeypatch) 
         second.result(timeout=10)
     assert len(set(staged_paths)) == 2
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("readings, expected", [
+    (["{", "{", '{"runs": 7}'], {"runs": 7}),
+    (["{", "{", "{"], {"last": None, "baseline": None}),
+])
+def test_json_reads_retry_twice_with_brief_delays(tmp_path, monkeypatch, readings, expected):
+    """Legacy partial writes get three bounded attempts and two short delays."""
+    read_text = Mock(side_effect=readings)
+    delay = Mock()
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr("time.sleep", delay)
+    assert claude_usage._load(tmp_path / "state.json") == expected
+    assert read_text.call_count == 3
+    assert delay.call_args_list == [((0.05,),), ((0.05,),)]
+
+
+def test_refresh_overlapping_baseline_marking_preserves_the_baseline(tmp_path):
+    """A baseline marked during the slow fetch survives refresh publication."""
+    path = tmp_path / "usage.json"
+    previous = claude_usage.refresh(path, 100.0, fetch=sample_fetch)["last"]
+    def fetch_after_marking():
+        """Mark the baseline in another process while refresh is fetching."""
+        _mark_baseline_in_child(path)
+        return SAMPLE
+    claude_usage.refresh(path, 200.0, fetch=fetch_after_marking)
+    assert claude_usage.report(path, 200.0)["baseline"] == previous
+
+
+BASELINE_CHILD_TIMEOUT_S = 10  # Seconds before a stuck baseline child is reaped.
+
+
+def _mark_baseline_in_child(path):
+    """Bound the separate writer and always clean up its process."""
+    context = multiprocessing.get_context("spawn")
+    child = context.Process(target=claude_usage.mark_baseline, args=(path, 150.0))
+    child.start()
+    try:
+        child.join(BASELINE_CHILD_TIMEOUT_S)
+        assert child.exitcode == 0
+    finally:
+        if child.is_alive():
+            child.terminate()
+        child.join(BASELINE_CHILD_TIMEOUT_S)

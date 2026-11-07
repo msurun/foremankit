@@ -10,9 +10,13 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from .agent_lock import git_lock
+from .state import state_lock_identity
 
 EXTENSION_PREFIX = "anthropic.claude-code-"
 EXTENSION_GLOB = EXTENSION_PREFIX + "*"
@@ -114,10 +118,18 @@ def refresh(path: Path, now: float, fetch: Callable[[], str] | None = None) -> d
     except UsageError as exc:
         return {"ok": False, "error": str(exc), "last": previous}
     reading = {**parsed, "read_at": now}
-    state["last"] = reading
-    state.setdefault("baseline", None)
-    _save(path, state)
+    _store_reading(path, reading)
     return {"ok": True, "last": reading}
+
+
+
+def _store_reading(path: Path, reading: dict) -> None:
+    """Reload under the lock so a baseline marked during the fetch survives."""
+    with git_lock(state_lock_identity(path)):
+        state = _load(path)
+        state["last"] = reading
+        state.setdefault("baseline", None)
+        _save(path, state)
 
 
 def _fetch_text(fetch: Callable[[], str] | None) -> str:
@@ -132,14 +144,15 @@ def _fetch_text(fetch: Callable[[], str] | None) -> str:
 
 def mark_baseline(path: Path, now: float) -> dict:
     """Copy the latest reading into the baseline slot and return the baseline."""
-    state = _load(path)
-    last = state.get("last")
-    if not last:
-        raise ValueError("no reading yet: refresh first")
-    state["baseline"] = dict(last)
-    state.setdefault("last", None)
-    _save(path, state)
-    return state["baseline"]
+    with git_lock(state_lock_identity(path)):
+        state = _load(path)
+        last = state.get("last")
+        if not last:
+            raise ValueError("no reading yet: refresh first")
+        state["baseline"] = dict(last)
+        state.setdefault("last", None)
+        _save(path, state)
+        return state["baseline"]
 
 
 def report(path: Path, now: float) -> dict:
@@ -196,12 +209,19 @@ def _load(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {"last": None, "baseline": None}
 
 
+JSON_READ_ATTEMPTS = 3
+JSON_READ_DELAY_S = 0.05  # Seconds between incomplete legacy JSON reads.
+
+
 def _read_json(path: Path) -> Any:
-    """Retry one decoding failure in case a legacy writer is still publishing."""
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return json.loads(path.read_text(encoding="utf-8"))
+    """Allow a legacy writer time to finish, then propagate persistent decoding errors."""
+    for attempt in range(JSON_READ_ATTEMPTS):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if attempt == JSON_READ_ATTEMPTS - 1:
+                raise
+            time.sleep(JSON_READ_DELAY_S)
 
 
 def _save(path: Path, state: dict[str, Any]) -> None:
