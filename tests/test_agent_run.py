@@ -60,6 +60,7 @@ def commit_all(repo: Path, files: dict[str, str], message: str = "c") -> None:
 class FakeRunner:
     """Stands in for a headless agent: writes `writes` into the worktree it is given and records what it was sent."""
 
+    # codecheck: allow too-many-parameters (test double needs default fake configuration)
     def __init__(self, allow=True, writes=None, reply="PASS ok", timed_out=False, on_run=None):
         self.name, self.model, self.allow = "fake", "fake-1", allow
         self.writes = writes or {}
@@ -147,6 +148,21 @@ def test_internal_data_is_refused_when_the_runner_is_not_eligible(tmp_path, repo
     assert not (tmp_path / "tmpdir" / "foremankit-agent-run").exists()
 
 
+def test_normal_run_report_records_sensitivity(tmp_path, repo):
+    """A standard run includes sensitivity='normal' in its report."""
+    fake = FakeRunner(writes={"tests/test_new.py": "def test_new(): assert True\n"})
+    report = run_job(tmp_path, fake)
+    assert report["sensitivity"] == "normal"
+
+
+def test_eligible_internal_run_report_records_sensitivity(tmp_path, repo):
+    """An eligible internal run records sensitivity='internal' in its report."""
+    fake = FakeRunner(allow=True, writes={"tests/test_new.py": "def test_new(): assert True\n"})
+    report = run_job(tmp_path, fake, sensitivity="internal")
+    assert report["passed"] is True
+    assert report["sensitivity"] == "internal"
+
+
 @pytest.mark.parametrize("changes", [{"scope": ()}, {"task": "   "}])
 def test_empty_scope_or_blank_task_is_refused(tmp_path, repo, changes):
     with pytest.raises(AgentRunError):
@@ -170,6 +186,7 @@ def test_long_task_goes_to_a_file_and_is_not_committed(tmp_path, repo):
     assert len(task) >= 30000
 
     def check_task_file(cwd: Path) -> None:
+        """Assert the task file exists and contains the expected content."""
         content = (cwd / ".agent-task.md").read_text(encoding="utf-8")
         assert content.startswith(task.strip())
         assert "CODING STANDARD (mandatory;" in content
@@ -257,6 +274,7 @@ AGY_CONFIG = {"type": "agy", "binary": "agy.exe", "enabled": True, "free": True,
 def agy_popen(stdout: str = "", raises: Exception | None = None, seen: list | None = None):
     """A subprocess.run stand-in for agy: records the command, raises `raises` or returns `stdout`."""
     def runner(command, **kwargs):
+        """Record command and return simulated runner output or raise."""
         if seen is not None:
             seen.append(command)
         if raises:
@@ -369,6 +387,7 @@ def test_opencode_takes_only_normal_data():
 
 
 def oc_lines(*events: dict) -> str:
+    """Format json event dicts as newline-delimited json output."""
     return "\n".join(json.dumps(event) for event in events)
 
 
@@ -408,6 +427,7 @@ def test_dependent_run_starts_from_the_predecessor_branch(tmp_path, repo):
     seen = {}
 
     def see_predecessor(worktree: Path) -> None:
+        """Verify the predecessor's committed file exists in the new worktree."""
         seen["file"] = (worktree / "tests" / "test_new.py").exists()
 
     second = run_job(tmp_path, FakeRunner(writes={"tests/test_two.py": "def test_two(): assert True\n"},
@@ -432,6 +452,7 @@ def test_runners_never_inherit_stdin(tmp_path, make):
     seen: dict = {}
 
     def run(command, **kwargs):
+        """Record keyword arguments passed to subprocess runner."""
         seen.update(kwargs)
         return SimpleNamespace(stdout="{}", stderr="", returncode=0)
 
@@ -469,6 +490,7 @@ def test_runners_set_pwd_to_the_run_folder(tmp_path, make):
     seen: dict = {}
 
     def run(command, **kwargs):
+        """Record keyword arguments passed to subprocess runner."""
         seen.update(kwargs)
         return SimpleNamespace(stdout="{}", stderr="", returncode=0)
 
@@ -498,6 +520,7 @@ def test_codex_drops_parent_permission_profile(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_PERMISSION_PROFILE", "unrestricted-parent")
 
     def run(command, **kwargs):
+        """Record keyword arguments passed to subprocess runner."""
         seen.update(kwargs)
         return SimpleNamespace(stdout="", returncode=1)
 
@@ -562,6 +585,7 @@ def test_nested_repository_left_by_the_agent_is_reverted_not_fatal(tmp_path, rep
     """Tests run inside a sandboxed worktree leave `pytest-of-*/.../proj` folders with their own .git: they are staged as
     gitlinks, and `git rm` used to fail on them (the whole run was refused)."""
     def leave_nested_repo(worktree: Path) -> None:
+        """Create a nested git repository inside the worktree to simulate test runner artifacts."""
         nested = worktree / "pytest-of-x" / "pytest-0" / "proj"
         nested.mkdir(parents=True)
         (nested / "a.txt").write_text("x\n", encoding="utf-8")
@@ -662,6 +686,7 @@ def test_mechanical_check_modes(tmp_path, repo, monkeypatch, expected):
 
 def test_mechanical_check_ignores_non_python(tmp_path, repo, monkeypatch):
     def unexpected_check(*args):
+        """Assert that codecheck is not invoked for non-python changes."""
         raise AssertionError("Non-Python files must not be checked")
 
     monkeypatch.setattr(ar.codecheck, "check_files", unexpected_check)

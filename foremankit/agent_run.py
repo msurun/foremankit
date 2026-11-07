@@ -172,18 +172,28 @@ class _Run:
 
     def _report(self, base: str, result: RunnerResult, changes: tuple[list[Change], list[Change]],
                 check: tuple[bool, str, str, bool]) -> dict[str, Any]:
+        """Assemble the execution outcome report, including sensitivity and guard findings."""
         inside, outside = changes
         check_passed, tail, stat, committed = check
         tracked = [path for status, path in outside if status in TRACKED_CHANGES]
         paths = [path for _, path in inside]
         reasons = review_reasons(paths, list(self.settings.get("review_paths", [])))
-        return {"passed": check_passed and bool(inside) and not tracked, "run_id": self.id, "branch": self.branch,
-                "base": base[:10], "runner": self.runner.name, "model": self.runner.model, "files": paths,
-                "diff_stat": stat, "check_passed": check_passed, "check_output_tail": tail[-TAIL_CHARS:].strip(),
-                "reverted": [f"{status} {path}" for status, path in outside], "tracked_violations": tracked,
-                "agent_reply": result.reply[:REPLY_CHARS], "timed_out": result.timed_out, "committed": committed,
-                "review_required": bool(reasons), "review_paths": reasons, "worktree": str(self.worktree),
-                "seconds": round(time.perf_counter() - self.started, 1)}
+        # Teaching comment:
+        # In plain words:
+        # The report captures both execution success and metadata needed downstream by
+        # review and merge steps, in particular the data sensitivity label which governs
+        # which reviewer models may inspect the diff.
+        return {"passed": check_passed and bool(inside) and not tracked, "run_id": self.id,
+                "branch": self.branch, "base": base[:10], "runner": self.runner.name,
+                "model": self.runner.model, "files": paths, "diff_stat": stat,
+                "check_passed": check_passed, "check_output_tail": tail[-TAIL_CHARS:].strip(),
+                "reverted": [f"{status} {path}" for status, path in outside],
+                "tracked_violations": tracked, "agent_reply": result.reply[:REPLY_CHARS],
+                "timed_out": result.timed_out, "committed": committed,
+                "review_required": bool(reasons), "review_paths": reasons,
+                "worktree": str(self.worktree),
+                "seconds": round(time.perf_counter() - self.started, 1),
+                "sensitivity": self.job.sensitivity}
 
 
 def build_prompt(job: AgentRunJob, worktree: Path, tokens: list[str],
