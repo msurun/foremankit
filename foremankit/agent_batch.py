@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import agent_quota, agent_switch
+from . import agent_git, agent_quota, agent_switch
 from .agent_choice import (
     DEFAULT_ORDER_INTERNAL,
     DEFAULT_ORDER_NORMAL,
@@ -159,11 +159,7 @@ def _check_dependencies(task: PlanTask, state: _BatchState) -> tuple[dict[str, A
             return _task_entry(task.id, task.runner, "skipped", reason), "", ""
     if not task.depends_on:
         return None, "", ""
-    first_dep = task.depends_on[0]
-    base = state.results[first_dep].get("branch", "")
-    others = ", ".join(task.depends_on[1:])
-    reason = f"base is the branch of {first_dep}; {others} not included" if others else ""
-    return None, base, reason
+    return None, state.results[task.depends_on[0]].get("branch", ""), ""
 
 
 def _read_task_text(
@@ -245,6 +241,20 @@ def _waiting(task: PlanTask, runner: str, until: float) -> dict:
 
 
 def _run_with_fallback(plan: _TaskPlan, state: _BatchState) -> dict:
+    """Keep a multi-dependency integration base alive across all runner attempts."""
+    if len(plan.task.depends_on) < 2:
+        return _retry_runners(plan, state)
+    dependencies = plan.task.depends_on
+    branches = [state.results[dependency].get("branch", "") for dependency in dependencies]
+    try:
+        with agent_git.integration_base(state.context.project, branches) as base:
+            return _retry_runners(replace(plan, base=base), state)
+    except agent_git.AgentGitError as error:
+        reason = f"cannot integrate dependencies {', '.join(dependencies)}: {error}; resolve before retrying"
+        return _task_entry(plan.task.id, plan.runner, "refused", reason)
+
+
+def _retry_runners(plan: _TaskPlan, state: _BatchState) -> dict:
     """Retry failed auto tasks twice per runner, rerouting usage limits immediately."""
     exhausted: frozenset[str] = frozenset()
     reasons = []
