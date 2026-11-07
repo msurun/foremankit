@@ -4,9 +4,12 @@ The working tree and index are restored to their pre-run state after any change.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import stat
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +17,7 @@ from typing import Any
 
 from . import agent_codex, agent_quota, agent_switch
 from . import agent_git as vcs
+from .agent_lock import LockTimeout, git_lock
 from .agent_runner import Runner, RunnerError, RunnerResult, make_runner
 from .config import load_config
 from .state import CallLog, StateStore
@@ -24,6 +28,8 @@ PROMPT_HEADER = ("You are answering a question about the code in the current fol
 CHANGED = "the agent changed files: "
 USAGE_KEYS = ("tokens_in", "tokens_out", "tool_calls", "thinking_tokens", "cache_read_tokens", "turns")
 QUESTION_SUFFIXES = {".md", ".txt"}
+SNAPSHOT_CONTENT_LIMIT_BYTES = 5_000_000  # Retain at most 5 MB per regular file.
+HASH_CHUNK_BYTES = 64 * 1024  # Bound transient hashing memory to 64 KiB.
 QUOTA_TEXT_MAX_CHARS = 300      # a real quota refusal is a short message
 
 
@@ -230,7 +236,7 @@ def _run(job: AskJob, runner: Runner, raw_dir: Path | None, started: float) -> d
         failure = str(error)
     changed, rollback_error = _cleanup(job.project, before)
     failure = failure or _run_error(run, changed) or _provider_failure(runner.name, run)
-    extra = {"answer": "" if failure else _answer(runner.name, run), "seconds": _seconds(started),
+    extra = {"answer": "" if failure or rollback_error else _answer(runner.name, run), "seconds": _seconds(started),
              "modified_files": changed, "raw_path": _write_raw(raw_dir, job.name, run.raw),
              "error": "; ".join(filter(None, (failure, rollback_error)))}
     return _result(job, runner, extra, parse_usage(runner.name, run.raw))
@@ -238,10 +244,24 @@ def _run(job: AskJob, runner: Runner, raw_dir: Path | None, started: float) -> d
 
 def _provider_failure(runner_name: str, run: RunnerResult) -> str:
     """Recovered provider events are harmless only when a successful run has an answer."""
-    if _raw_answer(runner_name, run.raw):
+    if _has_recovered_answer(runner_name, run.raw):
         return ""
     failure = provider_error(runner_name, run.raw)
     return failure or (run.reply if run.reply.startswith("FAIL") else "")
+
+
+
+def _has_recovered_answer(runner_name: str, raw: str) -> bool:
+    """Only answer events after the last failure recover a streaming provider."""
+    events = _events(raw)
+    errors = _provider_errors(runner_name, raw)
+    if not errors:
+        return bool(_raw_answer(runner_name, raw))
+    if runner_name == "agy":
+        return bool(_agy_response(raw))
+    last_error = max(i for i, event in enumerate(events) if event in errors)
+    later_events = "\n".join(json.dumps(event) for event in events[last_error + 1:])
+    return bool(_raw_answer(runner_name, later_events))
 
 
 def _run_error(result: RunnerResult, changed: list[str]) -> str:
@@ -336,8 +356,9 @@ def _write_raw(raw_dir: Path | None, name: str, raw: str) -> str:
 @dataclass(frozen=True)
 class FileSnapshot:
     """Exact file bytes or symlink target, with its original permission bits."""
-    content: bytes | str
+    content: bytes | str | None
     mode: int
+    digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -347,6 +368,7 @@ class ProjectSnapshot:
     entries: dict[str, str]
     index_path: Path
     index_content: bytes | None
+    head: str | None
 
 
 def _status(project: Path) -> ProjectSnapshot | None:
@@ -362,14 +384,37 @@ def _status(project: Path) -> ProjectSnapshot | None:
     index_path = index_path if index_path.is_absolute() else project / index_path
     entries = _index_entries(project)
     content = index_path.read_bytes() if index_path.exists() else None
-    return ProjectSnapshot(files, entries, index_path, content)
+    return ProjectSnapshot(files, entries, index_path, content, _head(project))
 
 
 def _read_file(path: Path) -> FileSnapshot:
     """Read binary content without newline conversion, preserving symlinks as links."""
     mode = path.lstat().st_mode
+    if stat.S_ISREG(mode) and path.stat().st_size > SNAPSHOT_CONTENT_LIMIT_BYTES:
+        return FileSnapshot(None, mode, _file_digest(path))
     content = os.readlink(path) if stat.S_ISLNK(mode) else path.read_bytes()
     return FileSnapshot(content, mode)
+
+
+def _file_digest(path: Path) -> str:
+    """Hash large files with bounded memory, retaining no original content."""
+    digest = hashlib.sha256()
+    with path.open("rb") as file_handle:
+        while chunk := file_handle.read(HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _head(project: Path) -> str | None:
+    """Resolve HEAD, recognizing an unborn symbolic branch explicitly."""
+    try:
+        return vcs.git(["rev-parse", "--verify", "HEAD"], project).strip()
+    except vcs.AgentGitError:
+        branch = vcs.git(["symbolic-ref", "HEAD"], project).strip()
+        references = vcs.git(["for-each-ref", "--format=%(refname)", branch], project)
+        if branch in references.splitlines():
+            raise vcs.AgentGitError("HEAD cannot be read; repair repository metadata") from None
+        return None
 
 
 def _index_entries(project: Path) -> dict[str, str]:
@@ -399,34 +444,78 @@ def _cleanup(project: Path, before: ProjectSnapshot | None) -> tuple[list[str], 
         if after is None:
             raise vcs.AgentGitError("repository disappeared; restore the repository metadata")
         changed = _changed_paths(before, after)
-        _revert(project, before, changed)
-    except (OSError, vcs.AgentGitError) as error:
+        head_changed = before.head != after.head
+        _revert(project, before, changed, head_changed)
+        if head_changed:
+            changed.append("HEAD")
+    except (OSError, vcs.AgentGitError, LockTimeout) as error:
         return changed, f"rollback failed: {error}; restore owner files from the snapshot"
     return changed, ""
 
 
-def _revert(project: Path, before: ProjectSnapshot, changed: list[str]) -> None:
-    """Restore owner bytes and the exact original index, including staged changes."""
+def _revert(
+    project: Path, before: ProjectSnapshot, changed: list[str], head_changed: bool = False,
+) -> None:
+    """Restore owner files, HEAD and index without checking out either owner layer."""
     failures = []
-    for path in changed:
+    # Children must disappear before an original file replaces their parent directory.
+    for name in sorted(changed, key=lambda name: len(Path(name).parts), reverse=True):
         try:
-            _revert_one(project / path, before.files.get(path))
+            _revert_one(project / name, before.files.get(name))
         except OSError as error:
-            failures.append(f"{path}: {error}")
-    # Checkout uses the runner's index and can destroy owner edits; restore saved bytes instead.
-    if changed:
-        if before.index_content is None:
-            before.index_path.unlink(missing_ok=True)
-        else:
-            before.index_path.write_bytes(before.index_content)
+            failures.append(f"{name}: {error}")
+    with git_lock(project):
+        if head_changed:
+            _restore_head(project, before.head)
+        if changed or head_changed:
+            _restore_index(before)
     if failures:
         raise OSError("; ".join(failures))
 
 
-def _revert_one(path: Path, original: FileSnapshot | None) -> None:
-    """Remove only a run-created file, or restore the owner's original content and mode."""
-    if path.is_symlink() or path.is_file():
+def _restore_head(project: Path, head: str | None) -> None:
+    """Move only the ref; resetting the index would destroy staged owner changes."""
+    if head is None:
+        branch = vcs.git(["symbolic-ref", "HEAD"], project).strip()
+        vcs.git(["update-ref", "-d", branch], project)
+    else:
+        vcs.git(["update-ref", "HEAD", head], project)
+
+
+def _restore_index(before: ProjectSnapshot) -> None:
+    """Publish saved index bytes atomically from a closed sibling temporary file."""
+    if before.index_content is None:
+        before.index_path.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(dir=before.index_path.parent, delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(before.index_content)
+            temporary.close()
+            os.replace(temporary_path, before.index_path)
+        finally:
+            temporary.close()
+            temporary_path.unlink(missing_ok=True)
+
+
+def _remove_path(path: Path) -> None:
+    """Clear Windows read-only attributes before removing runner-created content."""
+    if path.is_symlink():
         path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path, onerror=vcs._make_writable_and_retry)
+    elif path.exists():
+        path.chmod(path.stat().st_mode | stat.S_IWRITE)
+        path.unlink()
+
+
+def _revert_one(path: Path, original: FileSnapshot | None) -> None:
+    """Restore exact owner content and modes; never invent missing large-file bytes."""
+    if original is not None and original.content is None:
+        if path.is_file() and _read_file(path) == original:
+            return
+        raise OSError("non-restorable hash-only original; recover this file from an owner backup")
+    _remove_path(path)
     if original is None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -508,18 +597,23 @@ def _batch_task(batch: AskBatch, path: Path, runner: Runner | None) -> tuple[dic
     """Quota-check, ask and store one question; also returns the reason the batch must stop ("" = go on)."""
     settings = load_config()["routing"].get("agent_run", {})
     state_file = batch.state_path or agent_quota.state_path()
-    state = agent_quota.load_state(state_file)
-    now = time.time()
-    allowed, reason = agent_quota.can_start(state, batch.runner, now, settings)
+    quota = {"path": state_file, "settings": settings, "runner": batch.runner}
+    allowed, reason = agent_quota.update_state(state_file, lambda state: _reserve(state, quota))
     if not allowed:
         return _failed(batch, path.stem, reason), reason
-    agent_quota.record_run(state, batch.runner, now)
-    agent_quota.save_state(state_file, state)
     result = _ask_question(batch, path, runner)
-    quota = {"state": state, "path": state_file, "settings": settings, "runner": batch.runner}
     stopped = _quota_stop(result, quota)
     _store_result(batch.out_dir, path.stem, result)
     return result, stopped
+
+
+def _reserve(state: dict, quota: dict) -> tuple[bool, str]:
+    """Check capacity and reserve a run in the same quota transaction."""
+    now = time.time()
+    allowed, reason = agent_quota.can_start(state, quota["runner"], now, quota["settings"])
+    if allowed:
+        agent_quota.record_run(state, quota["runner"], now)
+    return allowed, reason
 
 
 def _ask_question(batch: AskBatch, path: Path, runner: Runner | None) -> dict:
@@ -542,10 +636,9 @@ def _quota_stop(result: dict, quota: dict) -> str:
     text = result["answer"] or result["error"]
     if len(text) > QUOTA_TEXT_MAX_CHARS or not agent_quota.is_quota_error(text):
         return ""     # a long answer about code that mentions "rate limit" or 429 is an answer, not a quota error
-    state, state_file = quota["state"], quota["path"]
-    agent_quota.record_quota_error(
-        state, agent_quota.LimitHit(quota["runner"], time.time(), text), quota["settings"])
-    agent_quota.save_state(state_file, state)
+    hit = agent_quota.LimitHit(quota["runner"], time.time(), text)
+    agent_quota.update_state(quota["path"], lambda state: agent_quota.record_quota_error(
+        state, hit, quota["settings"]))
     result["ok"], result["error"] = False, result["error"] or "quota error"
     return result["error"]
 
