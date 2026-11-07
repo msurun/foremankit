@@ -5,8 +5,88 @@ Candidate repairs synchronize in result context, and private tasks never leak to
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
+
+from foremankit import review
 from foremankit.postcheck import ReviewStage, VerifyRun, verify_with_handoffs
 from foremankit.records import CallContext, RouterError, TaskRequest, VerifySpec
+
+
+def _review_result() -> dict:
+    """Build an already verified answer with distinguishable publication metadata."""
+    return {"id": "review", "_text": "```python\nprint('good')\n```",
+            "path": "good.md", "preview": "good", "truncated": False,
+            "_ctx": CallContext("review", "quick", "normal", False, 10, 100, []),
+            "_cand": Mock(key="author"), "verify": {"passed": True},
+            "tokens_in": 10, "tokens_out": 20, "cost_usd": 0.25, "latency_s": 1.0}
+
+
+def _repair_payload(label: str) -> dict:
+    """Build a paid repair response with its own answer metadata."""
+    return {"_text": f"```python\nprint('{label}')\n```", "path": f"{label}.md",
+            "preview": label, "truncated": False, "tokens_in": 2, "tokens_out": 3,
+            "cost_usd": 0.125, "latency_s": 0.5}
+
+
+def _run_review(router: Mock, result: dict, spec: VerifySpec | None) -> None:
+    """Exercise the caller that publishes the review fixed flag."""
+    finding = review.Finding("blocker", "target.py", "repair", "good", "change", True)
+    stage = ReviewStage(router)
+    with patch.object(stage, "review_code", return_value={"findings": [finding]}):
+        stage.run(result, TaskRequest("repair", "quick"), spec)
+
+
+@pytest.fixture
+def review_repair(tmp_path: Path) -> tuple:
+    """Prepare disk and answer state before a review repair and one verification retry."""
+    target = tmp_path / "target.py"
+    target.write_text("print('good')\n", encoding="utf-8")
+    spec = VerifySpec("check", "target.py", ["check"], target, tmp_path)
+    router = Mock(routing={"verify": {"max_rounds": 1, "conventions": False}})
+    router.caller.call.side_effect = [_repair_payload("candidate"), _repair_payload("final")]
+    return router, _review_result(), spec
+
+
+def test_failed_review_repair_keeps_previous_answer_and_measured_failure(review_repair):
+    """Rejected repairs retain answer metadata and disk while reporting diagnostics and costs."""
+    router, result, spec = review_repair
+    previous = result.copy()
+    with patch("foremankit.verify.run_command", return_value=(False, "repair failed")):
+        _run_review(router, result, spec)
+    assert result["review"]["fixed"] is False
+    assert (result["_text"], result["path"], result["preview"], result["_ctx"], result["truncated"]) == (
+        previous["_text"], previous["path"], previous["preview"], previous["_ctx"], previous["truncated"])
+    assert spec.path.read_text(encoding="utf-8") == "print('good')\n"
+    assert result["verify"] == {"command": "check", "target": "target.py", "fix_rounds": 1,
+                                "passed": False, "output_tail": "repair failed"}
+    assert result["verify_before_review"] == previous["verify"]
+    assert (result["tokens_in"], result["tokens_out"], result["cost_usd"], result["latency_s"]) == (
+        14, 26, 0.5, 2.0)
+
+
+def test_successful_review_verification_publishes_final_retry(review_repair):
+    """Verification retries publish the last passing repair and its context."""
+    router, result, spec = review_repair
+    with patch("foremankit.verify.run_command", side_effect=[(False, "retry"), (True, "ok")]):
+        _run_review(router, result, spec)
+    assert result["review"]["fixed"] is True
+    assert (result["_text"], result["path"], result["preview"]) == (
+        _repair_payload("final")["_text"], "final.md", "final")
+    assert result["_ctx"].call_id == "review-fix1"
+    assert result["verify"]["passed"] is True
+    assert spec.path.read_text(encoding="utf-8") == "print('final')\n"
+
+
+def test_review_repair_without_spec_publishes_candidate(review_repair):
+    """A repair without a verification specification retains immediate publication."""
+    router, result, spec = review_repair
+    _run_review(router, result, None)
+    assert result["review"]["fixed"] is True
+    assert (result["_text"], result["path"], result["preview"]) == (
+        _repair_payload("candidate")["_text"], "candidate.md", "candidate")
+    assert result["_ctx"].call_id == "review-review-fix"
+    assert result["verify"] == {"passed": True}
+    assert spec.path.read_text(encoding="utf-8") == "print('good')\n"
 
 
 def test_handoffs_exclude_only_the_failed_source():
