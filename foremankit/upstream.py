@@ -9,6 +9,7 @@ sensitivity level is read from a file inside the repository.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 from foremankit.config import state_dir
@@ -53,10 +54,18 @@ def set_mode(name: str) -> None:
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / MODE_FILE
-    # Write next to the target, then rename: os.replace is atomic on one filesystem.
-    temporary = target.with_name(f"{target.name}.tmp")
-    temporary.write_text(name, encoding="utf-8")
-    os.replace(temporary, target)
+    # Unique sibling files keep overlapping switches from consuming each other's data.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=directory, prefix=f"{target.name}.", delete=False,
+    ) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(name)
+            temporary.close()
+            os.replace(temporary_path, target)
+        finally:
+            temporary.close()
+            temporary_path.unlink(missing_ok=True)
 
 
 def alias_of(model: str) -> str:

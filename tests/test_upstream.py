@@ -4,6 +4,7 @@ repository sensitivity detection and upstream switch policy checks."""
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -84,8 +85,9 @@ def test_repo_sensitivity_finds_marker_in_parent_from_nested_child(tmp_path: Pat
     assert upstream.repo_sensitivity(nested) == "internal"
 
 
-def test_repo_sensitivity_defaults_to_private_without_marker(tmp_path: Path) -> None:
+def test_repo_sensitivity_defaults_to_private_without_marker(tmp_path, monkeypatch) -> None:
     """No marker anywhere means the most restrictive level, private."""
+    monkeypatch.setattr(Path, "is_file", Mock(return_value=False))
     assert upstream.repo_sensitivity(tmp_path) == "private"
 
 
@@ -193,3 +195,33 @@ def test_check_switch_allows_internal_repo_with_internal_ceiling_and_key(
     config = {"upstreams": {"mistral": {"key_env": API_KEY_ENV, "ceiling": "internal"}}}
 
     assert upstream.check_switch(config, "mistral", tmp_path) is None
+
+
+def test_overlapping_switches_keep_their_own_temporary_files(tmp_path, monkeypatch) -> None:
+    """A nested switch cannot consume the outer switch's staged plain text."""
+    replace = upstream.os.replace
+    staged_paths = []
+
+    def switch_before_replacement(temporary, destination):
+        """Publish another switch while the outer switch remains staged."""
+        staged_paths.append(Path(temporary))
+        monkeypatch.setattr(upstream.os, "replace", replace)
+        upstream.set_mode("local")
+        assert Path(temporary).read_text(encoding="utf-8") == "mistral"
+        replace(temporary, destination)
+
+    monkeypatch.setattr(upstream.os, "replace", switch_before_replacement)
+    upstream.set_mode("mistral")
+    assert upstream.active_mode() == "mistral"
+    assert staged_paths[0].parent == tmp_path
+    assert list(tmp_path.iterdir()) == [tmp_path / upstream.MODE_FILE]
+
+
+def test_replacement_failure_preserves_the_previous_mode(tmp_path, monkeypatch) -> None:
+    """Failed publication preserves the old mode, cleans up, and reports an error."""
+    upstream.set_mode("local")
+    monkeypatch.setattr(upstream.os, "replace", Mock(side_effect=OSError("replace failed")))
+    with pytest.raises(OSError, match="replace failed"):
+        upstream.set_mode("mistral")
+    assert upstream.active_mode() == "local"
+    assert list(tmp_path.iterdir()) == [tmp_path / upstream.MODE_FILE]

@@ -5,6 +5,7 @@ JSON file whose path the caller passes in.
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
 from dataclasses import dataclass
@@ -56,16 +57,35 @@ def is_quota_error(text: str | None) -> bool:
 def load_state(path: Path) -> dict:
     """Load the quota state, returning {} when the file is missing or corrupt."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError):
+        data = _read_json(path)
+    except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _read_json(path: Path) -> Any:
+    """Retry one decoding failure in case a legacy writer is still publishing."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return json.loads(path.read_text(encoding="utf-8"))
 
 
 def save_state(path: Path, state: dict) -> None:
     """Write the quota state as JSON, creating the parent folder when needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    # Each writer owns its file; closing before replacement also works on Windows.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f"{path.name}.", delete=False,
+    ) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(json.dumps(state, indent=1))
+            temporary.close()
+            os.replace(temporary_path, path)
+        finally:
+            temporary.close()
+            temporary_path.unlink(missing_ok=True)
 
 
 def record_run(state: dict, runner: str, now: float) -> None:
