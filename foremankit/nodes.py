@@ -81,14 +81,21 @@ def _ipv4(host: str) -> str | None:
 WORKERS_FILE = "workers.json"        # extra llama-server workers added in the VS Code panel (user-level, never committed)
 
 
+WORKER_READ_ATTEMPTS = 2
+WORKER_READ_DELAY_S = 0.05  # Seconds for a legacy writer to finish publishing JSON.
+
+
 def load_workers() -> dict[str, dict[str, Any]]:
-    """Read extra workers, retrying partial reads once; persistent damage raises for repair."""
+    """Read optional workers, returning an empty mapping after bounded failed reads."""
     path = state_dir() / WORKERS_FILE
-    try:
-        return _read_workers(path)
-    except (OSError, ValueError):
-        # A legacy writer may briefly expose incomplete JSON; retry before refusing an edit.
-        return _read_workers(path)
+    for attempt in range(WORKER_READ_ATTEMPTS):
+        try:
+            return _read_workers(path)
+        except (OSError, ValueError):
+            # Optional worker damage must not disable routing through configured nodes.
+            if attempt < WORKER_READ_ATTEMPTS - 1:
+                time.sleep(WORKER_READ_DELAY_S)
+    return {}
 
 
 def _read_workers(path: Path) -> dict[str, dict[str, Any]]:

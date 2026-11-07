@@ -833,3 +833,29 @@ def test_worker_listing_selects_the_configured_external_key(monkeypatch, worker_
     first, second = opener.call_args_list
     assert first.args[0].get_header("Authorization") == expected_header(worker_secret)
     assert second.args[0].get_header("Authorization") == expected_header(worker_secret)
+
+
+def test_first_publication_creates_missing_parents(tmp_path):
+    """A fresh state directory can receive its first complete document."""
+    path = tmp_path / "missing" / "nested" / "workers.json"
+    panel.publish_json(path, {"worker": {}})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"worker": {}}
+
+
+def test_first_state_lock_creates_missing_parents(tmp_path):
+    """The first mutation publishes its lock PID and removes the lock afterward."""
+    path = tmp_path / "missing" / "nested" / "workers.json"
+    lock = path.with_suffix(".json.lock")
+    with panel.state_lock(path):
+        assert lock.read_text(encoding="utf-8") == str(panel.os.getpid())
+    assert not lock.exists()
+
+
+def test_worker_updates_retain_credentials_and_capacity(tmp_path, monkeypatch):
+    """Editing panel fields preserves externally configured worker settings."""
+    monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path))
+    worker = {"url": "http://old", "key_env": "WORKER_KEY", "max_concurrent": 4}
+    panel.publish_json(tmp_path / panel.WORKERS_FILE, {"worker": worker})
+    panel.add_worker("worker", "http://new/", "private", 7)
+    assert panel.load_workers()["worker"] == {
+        **worker, "url": "http://new", "accept": "private", "priority": 7}

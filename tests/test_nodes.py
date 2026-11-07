@@ -479,3 +479,14 @@ def test_the_only_node_is_still_used_when_it_turns_out_to_be_busy(lab, make_rout
     lab("firefly")
     serve(mock, SELF_SERVER, slots=busy)
     assert ask(make_router(resolver=private_lan))["node"] == "firefly"   # waits for it on the last pass
+
+
+@pytest.mark.parametrize("contents", ["{", "[]", "null"])
+def test_damaged_workers_do_not_disable_configured_routing(tmp_path, monkeypatch, contents):
+    """Invalid optional workers leave the configured nodes usable."""
+    monkeypatch.delenv("FOREMANKIT_NODES", raising=False)
+    monkeypatch.setenv("FOREMANKIT_STATE_DIR", str(tmp_path))
+    (tmp_path / nodes.WORKERS_FILE).write_text(contents, encoding="utf-8")
+    monkeypatch.setattr(nodes, "_read_yaml", lambda path: lab_config())
+    assert nodes.load_workers() == {}
+    assert nodes.load_nodes() == lab_config()

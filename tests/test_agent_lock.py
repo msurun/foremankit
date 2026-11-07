@@ -214,3 +214,29 @@ def test_fresh_empty_lock_file_is_not_taken_over(tmp_path: Path, temp_dir: Path)
     with pytest.raises(agent_lock.LockTimeout), agent_lock.git_lock(project, wait_s=0.3):
         pass
     assert path.exists()
+
+
+def test_lock_creation_creates_missing_parents(tmp_path):
+    """Direct lock creation initializes its directory and publishes the owner PID."""
+    path = tmp_path / "missing" / "nested" / "state.lock"
+    assert agent_lock._try_create(path)
+    assert path.read_text(encoding="utf-8") == str(os.getpid())
+
+
+def test_permission_error_for_an_existing_lock_means_held(tmp_path, monkeypatch):
+    """Windows sharing failures on an existing lock are retried as contention."""
+    from unittest.mock import Mock
+    path = tmp_path / "state.lock"
+    path.write_text(str(os.getpid()), encoding="utf-8")
+    monkeypatch.setattr(agent_lock.os, "open", Mock(side_effect=PermissionError("busy")))
+    assert agent_lock._try_create(path) is False
+
+
+def test_permission_error_without_a_lock_propagates(tmp_path, monkeypatch):
+    """An unwritable directory must not be reported as another agent holding a lock."""
+    from unittest.mock import Mock
+    path = tmp_path / "state.lock"
+    failure = PermissionError("Grant write access to the lock directory")
+    monkeypatch.setattr(agent_lock.os, "open", Mock(side_effect=failure))
+    with pytest.raises(PermissionError, match="Grant write access"):
+        agent_lock._try_create(path)
