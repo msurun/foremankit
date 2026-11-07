@@ -114,6 +114,7 @@ def test_dependent_task_receives_branch_of_its_dependency_as_base(tmp_path: Path
     jobs: list[AgentRunJob] = []
 
     def fake_run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         jobs.append(job)
         return {"passed": True, "branch": f"branch-{job.scope[0]}", "files": []}
 
@@ -135,7 +136,7 @@ def test_report_preserves_original_plan_order_across_levels(tmp_path: Path) -> N
     t2 = PlanTask(id="t2", task_file=f2, scope=("b.py",), check="pytest")
     t3 = PlanTask(id="t3", task_file=f3, scope=("c.py",), check="pytest", depends_on=("t1",))
     report = run_batch([t1, t2, t3], context)
-    task_ids = [t["id"] for t in report["tasks"]]
+    task_ids = [task_entry["id"] for task_entry in report["tasks"]]
     assert task_ids == ["t1", "t2", "t3"]
 
 
@@ -157,6 +158,7 @@ def test_refused_dependency_causes_dependent_task_to_be_skipped(tmp_path: Path) 
     f2 = _create_task_file(tmp_path, "t2.md")
 
     def fake_run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         raise AgentRunError("private sensitivity refused")
 
     context = _make_context(tmp_path, fake_run_one)
@@ -173,6 +175,7 @@ def test_parallel_slots_limit_maximum_concurrent_runs_to_configured_value(tmp_pa
     lock = threading.Lock()
 
     def fake_run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         nonlocal current, max_observed
         with lock:
             current += 1
@@ -194,25 +197,25 @@ def test_quota_error_exhausts_runner_and_skips_second_run_while_other_runner_pas
     tmp_path: Path,
 ) -> None:
     """Verify quota error pauses runner and skips later runs while other runner passes."""
-    f1 = _create_task_file(tmp_path, "a1.md")
-    f2 = _create_task_file(tmp_path, "a2.md")
-    f3 = _create_task_file(tmp_path, "o1.md")
 
     def fake_run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         if job.runner == "agy":
             raise AgentRunError("quota limit exceeded: rate limit (429)")
         return {"passed": True, "branch": "b-open", "files": []}
 
     context = _make_context(tmp_path, fake_run_one)
-    t1 = PlanTask(id="agy1", task_file=f1, scope=("a.py",), check="pytest", runner="agy")
-    t2 = PlanTask(id="agy2", task_file=f2, scope=("b.py",), check="pytest", runner="agy")
-    t3 = PlanTask(id="open1", task_file=f3, scope=("c.py",), check="pytest", runner="opencode")
+    t1 = PlanTask(id="agy1", task_file=_create_task_file(tmp_path, "a1.md"),
+                  scope=("a.py",), check="pytest", runner="agy")
+    t2 = PlanTask(id="agy2", task_file=_create_task_file(tmp_path, "a2.md"),
+                  scope=("b.py",), check="pytest", runner="agy")
+    t3 = PlanTask(id="open1", task_file=_create_task_file(tmp_path, "o1.md"),
+                  scope=("c.py",), check="pytest", runner="opencode")
     report = run_batch([t1, t2, t3], context)
-    state = json.loads((tmp_path / "quota_state.json").read_text(encoding="utf-8"))
     assert report["tasks"][0]["status"] == "waiting"
     assert report["tasks"][1]["status"] == "waiting"
     assert report["tasks"][2]["status"] == "passed"
-    assert state["agy"]["paused_until"] > time.time()
+    assert json.loads(context.state_path.read_text())["agy"]["paused_until"] > time.time()
 
 
 def test_daily_limit_skips_second_task_when_exceeded(tmp_path: Path) -> None:
@@ -266,6 +269,7 @@ def test_unexpected_runtime_error_from_run_one_propagates_out_of_batch(tmp_path:
     f1 = _create_task_file(tmp_path, "t1.md")
 
     def broken_run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         raise RuntimeError("catastrophic failure")
 
     context = _make_context(tmp_path, broken_run_one)
@@ -317,6 +321,7 @@ def test_quota_error_in_agent_reply_marks_task_quota_exhausted(tmp_path: Path) -
     f1 = _create_task_file(tmp_path, "t1.md")
 
     def reply_quota_run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         return {
             "passed": False,
             "branch": "b",
@@ -347,13 +352,14 @@ def test_passed_run_mentioning_quota_is_not_a_quota_error(tmp_path: Path) -> Non
     f1 = _create_task_file(tmp_path, "t1.md")
 
     def passed_run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         return {"passed": True, "branch": "b", "files": ["a.py"], "agent_reply": "added the quota module, 429 handled"}
 
     context = _make_context(tmp_path, passed_run_one)
     task = PlanTask(id="t1", task_file=f1, scope=("a.py",), check="pytest", runner="agy")
     report = run_batch([task], context)
     assert report["tasks"][0]["status"] == "passed"
-    assert "paused_until" not in json.loads(context.state_path.read_text()).get("agy", {}) or \
+    assert "paused_until" not in json.loads(context.state_path.read_text()).get("agy", {}) or\
         json.loads(context.state_path.read_text())["agy"]["paused_until"] == 0.0
 
 
@@ -362,6 +368,7 @@ def test_run_entry_carries_what_agent_merge_needs(tmp_path: Path) -> None:
     f1 = _create_task_file(tmp_path, "t1.md")
 
     def run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         return {"passed": True, "branch": "agent-run/x", "files": ["a.py"], "run_id": "x", "model": "m",
                 "review_required": True, "review_paths": ["gateway/**"], "agent_reply": "ok"}
 
@@ -374,10 +381,11 @@ def test_run_entry_carries_what_agent_merge_needs(tmp_path: Path) -> None:
 @pytest.mark.parametrize("runner", ["agy", "codex"])
 def test_disabled_runner_is_skipped_without_calling_run_one(tmp_path: Path, runner: str) -> None:
     """A runner switched off in the panel gets `skipped`, no quota run is counted, the other runner still runs."""
-    files = [_create_task_file(tmp_path, f"t{n}.md") for n in (1, 2)]
+    files = [_create_task_file(tmp_path, f"t{task_number}.md") for task_number in (1, 2)]
     calls: list[str] = []
 
     def run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         calls.append(job.runner)
         return {"passed": True, "branch": "b", "files": []}
 
@@ -397,6 +405,7 @@ def test_batch_dispatches_pinned_codex(tmp_path: Path) -> None:
     jobs = []
 
     def run_one(job: AgentRunJob) -> dict:
+        """Return the simulated runner outcome for this batch scenario."""
         jobs.append(job)
         return {"passed": True, "branch": "codex-result", "files": []}
 
@@ -413,6 +422,7 @@ def test_limit_fallback_or_wait(tmp_path: Path, runner: str) -> None:
     calls = []
 
     def run_one(job: AgentRunJob) -> dict:
+        """Return the simulated runner outcome for this batch scenario."""
         calls.append(job.runner)
         if len(calls) == 1:
             raise AgentRunError("usage limit, try again in 2 hours")
@@ -433,14 +443,14 @@ def test_paused_tasks_and_dependents_wait(tmp_path: Path, runner: str, sensitivi
     """Paused pins and internal tasks propagate waiting to dependents."""
     context = _make_context(tmp_path, lambda job: pytest.fail("paused runner started"))
     context = BatchContext(**{**context.__dict__, "clock": lambda: 1000.0})
-    context.state_path.write_text(json.dumps({r: {"paused_until": 2000} for r in ("codex", "agy")}))
+    context.state_path.write_text(json.dumps({runner_name: {"paused_until": 2000} for runner_name in ("codex", "agy")}))
     file = _create_task_file(tmp_path, "a.md")
     tasks = [PlanTask(id="a", task_file=file, scope=("a.py",), check="pytest", runner=runner,
                       sensitivity=sensitivity),
              PlanTask(id="b", task_file=file, scope=("b.py",), check="pytest", depends_on=("a",))]
     report = run_batch(tasks, context)
     assert report["summary"]["waiting"] == 2
-    assert all(e["retry_after"] == 2000 for e in report["tasks"])
+    assert all(task_entry["retry_after"] == 2000 for task_entry in report["tasks"])
     assert "dependency 'a'" in report["tasks"][1]["reason"]
 
 
@@ -471,9 +481,10 @@ def test_auto_skips_pause_and_normal_failure_resets_strikes(tmp_path: Path) -> N
 
 def test_failed_run_that_changed_nothing_and_mentions_a_quota_is_a_limit_refusal(tmp_path: Path) -> None:
     """Only a failed run without changes counts as a usage-limit refusal; a failed check on a quota task does not."""
-    files = [_create_task_file(tmp_path, f"t{n}.md") for n in (1, 2)]
+    files = [_create_task_file(tmp_path, f"t{task_number}.md") for task_number in (1, 2)]
 
     def run_one(job: AgentRunJob) -> dict[str, Any]:
+        """Return the simulated runner outcome for this batch scenario."""
         if job.scope == ("limit.py",):
             return {"passed": False, "branch": "", "files": [], "agent_reply": "You've hit your usage limit"}
         return {"passed": False, "branch": "b", "files": ["quota.py"], "agent_reply": "quota tests still fail"}
@@ -489,6 +500,7 @@ def test_failed_run_that_changed_nothing_and_mentions_a_quota_is_a_limit_refusal
 
 @pytest.mark.parametrize("issues", [[], ["file.py:1: function-too-long"]])
 def test_batch_entry_carries_convention_issues(issues):
+    """Return the simulated runner outcome for this batch scenario."""
     from foremankit.agent_batch import _run_entry
 
     entry = _run_entry("task", "codex", "passed", {"conventions_issues": issues})
@@ -497,6 +509,7 @@ def test_batch_entry_carries_convention_issues(issues):
 
 
 def test_batch_entry_defaults_to_no_convention_issues():
+    """Return the simulated runner outcome for this batch scenario."""
     from foremankit.agent_batch import _run_entry
 
     assert _run_entry("task", "codex", "passed", {})["conventions_issues"] == []
@@ -516,6 +529,7 @@ def test_batch_retries_codex_twice_before_opencode(tmp_path: Path) -> None:
     calls = []
 
     def run_one(job: AgentRunJob) -> dict:
+        """Return the simulated runner outcome for this batch scenario."""
         calls.append(job.runner)
         return {"passed": job.runner == "opencode"}
 
@@ -545,6 +559,7 @@ def test_batch_exhausts_each_allowed_runner_twice(tmp_path, sensitivity, expecte
     calls = []
 
     def run_one(job: AgentRunJob) -> dict:
+        """Return the simulated runner outcome for this batch scenario."""
         calls.append(job.runner)
         return {"passed": False}
 
@@ -561,6 +576,7 @@ def test_batch_failure_counts_are_specific_to_each_task(tmp_path: Path) -> None:
     jobs = []
 
     def run_one(job: AgentRunJob) -> dict:
+        """Return the simulated runner outcome for this batch scenario."""
         jobs.append((job.scope[0], job.runner))
         return {"passed": job.scope == ("b.py",) or job.runner == "opencode"}
 
@@ -572,3 +588,88 @@ def test_batch_failure_counts_are_specific_to_each_task(tmp_path: Path) -> None:
     run_batch([first, second], context)
     assert jobs == [("a.py", "codex"), ("a.py", "codex"),
                     ("a.py", "opencode"), ("b.py", "codex")]
+
+
+@pytest.mark.parametrize("label,expected", [({}, "internal"),
+    ({"sensitivity": "normal"}, "normal"), ({"sensitivity": "internal"}, "internal")])
+def test_batch_entries_preserve_effective_sensitivity(label, expected):
+    """Report conversion keeps the disclosure boundary, including legacy reports."""
+    from foremankit.agent_batch import _run_entry
+
+    assert _run_entry("task", "codex", "passed", label)["sensitivity"] == expected
+
+
+RESERVATION_SCRIPT = """
+import sys, time
+from pathlib import Path
+from foremankit import agent_batch as batch, agent_quota
+from foremankit.agent_plan import PlanTask
+root = Path(sys.argv[1])
+original = agent_quota.can_start
+def slow_check(*arguments):
+    decision = original(*arguments)
+    time.sleep(0.2)
+    return decision
+agent_quota.can_start = slow_check
+context = batch.BatchContext(root, root, lambda job: {},
+    {'quota': {'codex': {'max_runs_per_day': 1}}}, root / 'quota.json')
+state = batch._BatchState(context, [])
+task = PlanTask(id='task', task_file='task.md', scope=('a.py',), check='pytest', runner='codex')
+plan = batch._TaskPlan(task, 'task', 'codex', '', '')
+(root / sys.argv[2]).touch()
+while not (root / 'start').exists():
+    time.sleep(0.01)
+print(batch._check_and_record_quota(plan, state) is None)
+"""
+
+
+def _start_reservation_process(root: Path, marker: str) -> subprocess.Popen:
+    """Start an independent batch quota client with a shared start gate."""
+    return subprocess.Popen([sys.executable, "-c", RESERVATION_SCRIPT, str(root), marker],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def _release_reservation_processes(root: Path) -> None:
+    """Wait for both imports so the reservation race overlaps predictably."""
+    deadline = time.monotonic() + BATCH_TIMEOUT_S
+    while not ((root / "first").exists() and (root / "second").exists()):
+        if time.monotonic() > deadline:
+            raise TimeoutError("Batch quota clients did not become ready")
+        time.sleep(0.01)
+    (root / "start").touch()
+
+
+def test_concurrent_batches_reserve_the_final_daily_slot_once(tmp_path):
+    """Separate processes must share the quota transaction lock."""
+    first = _start_reservation_process(tmp_path, "first")
+    second = _start_reservation_process(tmp_path, "second")
+    try:
+        _release_reservation_processes(tmp_path)
+        first_output, first_error = first.communicate(timeout=BATCH_TIMEOUT_S)
+        second_output, second_error = second.communicate(timeout=BATCH_TIMEOUT_S)
+        assert (first.returncode, second.returncode) == (0, 0), (first_error, second_error)
+        assert sorted([first_output.strip(), second_output.strip()]) == ["False", "True"]
+    finally:
+        first.kill()
+        second.kill()
+
+
+@pytest.mark.parametrize("outcome", ["healthy", "exhausted"])
+def test_quota_outcomes_update_fresh_state_without_losing_other_runners(tmp_path, monkeypatch, outcome):
+    """The transaction callback must mutate the latest state, preserving unrelated data."""
+    from foremankit import agent_batch as batch
+
+    fresh = {"other": {"runs": 17}, "codex": {"strikes": 2}}
+    context = _make_context(tmp_path, lambda job: {})
+    state = batch._BatchState(context, [])
+
+    def update_state(path, mutation):
+        """Supply newer state than any unlocked snapshot could contain."""
+        return mutation(fresh)
+
+    monkeypatch.setattr(batch.agent_quota, "update_state", update_state, raising=False)
+    operations = {"healthy": lambda: batch._record_healthy("codex", state),
+                  "exhausted": lambda: batch._record_exhaustion("codex", "quota", state)}
+    operations[outcome]()
+    assert fresh["other"] == {"runs": 17}
+    assert fresh["codex"]["strikes"] == {"healthy": 0, "exhausted": 3}[outcome]
