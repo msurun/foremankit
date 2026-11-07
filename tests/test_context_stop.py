@@ -216,6 +216,39 @@ def test_handoff_skips_harness_injected_user_texts() -> None:
     assert "system-reminder" not in text
 
 
+def test_handoff_includes_a_string_user_instruction() -> None:
+    """Plain string instructions appear in the user section of the handoff."""
+    data = request_with_messages({"role": "user", "content": "Continue fixing the parser"})
+
+    text = full_handoff(data)
+
+    assert "## What was asked (last user messages)\n\n- Continue fixing the parser" in text
+
+
+def test_handoff_includes_a_string_assistant_reply() -> None:
+    """Plain string replies appear in the assistant section of the handoff."""
+    data = request_with_messages({"role": "assistant", "content": "The parser is fixed"})
+
+    text = full_handoff(data)
+
+    assert "## Last answer of the model\n\nThe parser is fixed" in text
+
+
+def test_handoff_filters_harness_text_from_string_user_content() -> None:
+    """Harness filtering also applies to the plain string message shorthand."""
+    data = request_with_messages(
+        {"role": "user", "content": "Continue fixing the parser"},
+        {"role": "user", "content": "  # Environment update\nWorking directory: C:/repo"},
+        {"role": "user", "content": "\n<system-reminder>notice</system-reminder>"},
+    )
+
+    text = full_handoff(data)
+
+    assert "- Continue fixing the parser" in text
+    assert "Environment update" not in text
+    assert "system-reminder" not in text
+
+
 def test_handoff_keeps_the_last_assistant_text() -> None:
     data = request_with_messages(
         assistant_message("first answer"),
