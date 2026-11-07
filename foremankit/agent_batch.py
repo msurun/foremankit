@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -284,20 +285,41 @@ def _run_with_slots(plan: _TaskPlan, state: _BatchState) -> dict[str, Any]:
 
 def _check_and_record_quota(plan: _TaskPlan, state: _BatchState) -> dict | None:
     """Check whether runner can start under quota, recording start on success."""
-    runner = plan.runner
     with state.quota_lock:
-        quota_state = agent_quota.load_state(state.context.state_path)
-        now = state.context.clock()
-        ok, reason = agent_quota.can_start(quota_state, runner, now, state.context.settings)
-        if not ok:
-            info = agent_quota.pause_info(quota_state, runner, now)
-            if info["paused"] or "being probed" in reason:
-                until = max(info["until"], quota_state[runner]["probe_until"])
-                return _waiting(plan.task, runner, until)
-            return _task_entry(plan.task.id, runner, "skipped", reason)
-        agent_quota.record_run(quota_state, runner, now)
-        agent_quota.save_state(state.context.state_path, quota_state)
+        return _update_quota(state.context.state_path, partial(_reserve_run, plan, state))
+
+
+def _reserve_run(plan: _TaskPlan, state: _BatchState, quota: dict) -> dict | None:
+    """Decide and count a start in the same process-locked transaction."""
+    runner = plan.runner
+    now = state.context.clock()
+    allowed, reason = agent_quota.can_start(quota, runner, now, state.context.settings)
+    if allowed:
+        agent_quota.record_run(quota, runner, now)
         return None
+    info = agent_quota.pause_info(quota, runner, now)
+    if info["paused"] or "being probed" in reason:
+        return _waiting(plan.task, runner, max(info["until"], quota[runner]["probe_until"]))
+    return _task_entry(plan.task.id, runner, "skipped", reason)
+
+
+def _update_quota(path: Path, mutation: Callable) -> Any:
+    """Use quota transactions, supporting checkouts predating the shared API."""
+    update_state = getattr(agent_quota, "update_state", _legacy_quota_transaction)
+    return update_state(path, mutation)
+
+
+def _legacy_quota_transaction(path: Path, mutation: Callable) -> Any:
+    """Serialize older quota modules with the same process lock used by the panel."""
+    from .panel import state_lock
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # The lock covers the decision and publication, never the external runner call.
+    with state_lock(path):
+        quota = agent_quota.load_state(path)
+        result = mutation(quota)
+        agent_quota.save_state(path, quota)
+        return result
 
 
 def _dispatch_run(plan: _TaskPlan, state: _BatchState) -> dict[str, Any]:
@@ -353,22 +375,18 @@ def _refused_by_limit(report: dict[str, Any], reply: str) -> bool:
 
 def _record_exhaustion(runner: str, message: str, state: _BatchState) -> float:
     """Record runner quota error and save updated state under lock."""
+    hit = agent_quota.LimitHit(runner, state.context.clock(), message)
     with state.quota_lock:
-        quota_state = agent_quota.load_state(state.context.state_path)
-        now = state.context.clock()
-        until = agent_quota.record_quota_error(
-            quota_state, agent_quota.LimitHit(runner, now, message), state.context.settings)
-        agent_quota.save_state(state.context.state_path, quota_state)
-
-        return until
+        return _update_quota(state.context.state_path,
+                             lambda quota: agent_quota.record_quota_error(
+                                 quota, hit, state.context.settings))
 
 
 def _record_healthy(runner: str, state: _BatchState) -> None:
-    """Clear recovery strikes after a normal runner completion."""
+    """Clear recovery strikes in freshly loaded, process-locked state."""
     with state.quota_lock:
-        quota = agent_quota.load_state(state.context.state_path)
-        agent_quota.record_success(quota, runner)
-        agent_quota.save_state(state.context.state_path, quota)
+        _update_quota(state.context.state_path,
+                      lambda quota: agent_quota.record_success(quota, runner))
 
 
 def _task_entry(task_id: str, runner: str, status: str, reason: str = "") -> dict[str, Any]:
@@ -398,6 +416,7 @@ def _run_entry(
         "passed": status == "passed",
         "run_id": str(report.get("run_id") or ""),
         "model": str(report.get("model") or ""),
+        "sensitivity": report.get("sensitivity", "internal"),
         "review_required": bool(report.get("review_required")),
         "review_paths": list(report.get("review_paths") or []),
         "conventions_issues": list(report.get("conventions_issues") or []),

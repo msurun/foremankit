@@ -1,4 +1,6 @@
-"""Tests for foremankit.agent_run, agent_git and agent_runner."""
+"""Tests for foremankit.agent_run, agent_git and agent_runner.
+Preserve execution reports and runner isolation contracts.
+"""
 from __future__ import annotations
 
 import json
@@ -700,3 +702,10 @@ def test_render_text_shows_only_first_three_issues(tmp_path, repo):
     report["conventions_issues"] = ["first", "second", "third", "fourth"]
     assert "conventions: 4 issue(s): first; second; third" in render_text(report)
     assert "fourth" not in render_text(report)
+
+
+@pytest.mark.parametrize("sensitivity", ["normal", "internal"])
+def test_standalone_reports_preserve_job_sensitivity(tmp_path, repo, sensitivity):
+    """Downstream review authorization depends on the standalone report label."""
+    report = run_job(tmp_path, FakeRunner(), sensitivity=sensitivity)
+    assert report["sensitivity"] == sensitivity

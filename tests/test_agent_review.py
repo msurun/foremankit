@@ -89,7 +89,7 @@ def branch_repo(tmp_path: Path) -> tuple[Path, dict]:
     git(["checkout", "-qb", "agent-run/test"], tmp_path)
     (tmp_path / "module.py").write_text("VALUE = 2\n", encoding="utf-8")
     git(["commit", "-qam", "patch"], tmp_path)
-    return tmp_path, {"branch": "agent-run/test", "runner": "agy", "base": base}
+    return tmp_path, {"branch": "agent-run/test", "runner": "agy", "base": base, "sensitivity": "normal"}
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +103,7 @@ def isolated_quota(monkeypatch, tmp_path):
 def test_auto_selects_a_different_vendor(author, expected):
     """Fixed runners and OpenCode model vendors share the same selection policy."""
     runners = {"codex": FakeRunner(), "agy": FakeRunner("agy")}
-    entry = {"runner": author, "model": "deepseek"}
+    entry = {"runner": author, "model": "deepseek", "sensitivity": "normal"}
     assert choose_reviewer(entry, "auto", {}, runners) == expected
 
 
@@ -159,7 +159,7 @@ def test_disabled_codex_is_skipped():
     """Runner switches apply before automatic selection."""
     agent_switch.set_switch(StateStore(), "codex", "off")
     runners = {"codex": FakeRunner(), "opencode": FakeRunner("opencode")}
-    assert choose_reviewer({"runner": "agy"}, "auto", {}, runners) == "opencode"
+    assert choose_reviewer({"runner": "agy", "sensitivity": "normal"}, "auto", {}, runners) == "opencode"
 
 
 def test_paused_codex_is_skipped(monkeypatch):
@@ -167,7 +167,7 @@ def test_paused_codex_is_skipped(monkeypatch):
     monkeypatch.setattr(review_module.agent_quota, "load_state",
                         lambda path: {"codex": {"paused_until": 1e20}})
     runners = {"codex": FakeRunner(), "opencode": FakeRunner("opencode")}
-    assert choose_reviewer({"runner": "agy"}, "auto", {}, runners) == "opencode"
+    assert choose_reviewer({"runner": "agy", "sensitivity": "normal"}, "auto", {}, runners) == "opencode"
 
 
 def test_reviewer_edits_are_reverted_by_ask(branch_repo, monkeypatch):
@@ -216,7 +216,7 @@ def test_internal_data_excludes_ineligible_reviewers():
 def test_explicit_same_vendor_can_be_allowed_by_policy():
     """The legacy policy exception applies only to explicit reviewer requests."""
     config = {"routing": {"review": {"require_other_vendor": False}}}
-    assert choose_reviewer({"runner": "agy"}, "agy", config,
+    assert choose_reviewer({"runner": "agy", "sensitivity": "normal"}, "agy", config,
                            {"agy": FakeRunner("agy")}) == "agy"
 
 
@@ -317,3 +317,76 @@ def test_eligible_independent_reviewer_receives_internal_sensitivity(
     assert len(captured_jobs) == 1
     assert captured_jobs[0].sensitivity == "internal"
 
+
+
+@pytest.mark.parametrize("requested", ["auto", "codex"])
+def test_legacy_reports_refuse_normal_only_reviewers(requested):
+    """An absent label must not authorize disclosure of an internal diff."""
+    assert choose_reviewer({"runner": "agy"}, requested, {}, {"codex": FakeRunner()}) is None
+
+
+@pytest.mark.parametrize("is_batch", [False, True])
+def test_reports_resolve_by_run_identifier(tmp_path, is_batch):
+    """Both report shapes expose the standalone execution identifier."""
+    entry = {"id": "task", "run_id": "execution", "branch": "agent-run/test"}
+    report = {"tasks": [entry]} if is_batch else entry
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    assert resolve_entry(ReviewJob(f"{report_path}#execution", tmp_path)) == entry
+
+
+@pytest.mark.parametrize("entries", [
+    [{"id": "shared"}, {"run_id": "shared"}],
+    [{"run_id": "shared"}, {"run_id": "shared"}],
+    [{"id": "other"}],
+])
+def test_report_selectors_require_exactly_one_match(tmp_path, entries):
+    """Cross-field collisions and absent identifiers cannot choose an arbitrary task."""
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps({"tasks": entries}), encoding="utf-8")
+    with pytest.raises(ValueError, match="exactly one"):
+        resolve_entry(ReviewJob(f"{report_path}#shared", tmp_path))
+
+
+@pytest.mark.parametrize("label,expected", [({}, "internal"),
+    ({"sensitivity": "normal"}, "normal"), ({"sensitivity": "internal"}, "internal")])
+def test_ask_uses_effective_report_sensitivity(branch_repo, monkeypatch, label, expected):
+    """Ask receives the same effective label used to authorize its reviewer."""
+    project, entry = branch_repo
+    entry.pop("sensitivity")
+    captured = []
+
+    def capture_question(job, runner):
+        """Capture the boundary label without invoking a model."""
+        captured.append(job.sensitivity)
+        return {}
+
+    monkeypatch.setattr(review_module.agent_ask, "ask", capture_question)
+    snapshot = review_module.read_diff(project, entry, {})
+    review_module._ask_branch(ReviewJob(entry, project), snapshot, {**entry, **label},
+                              InternalFakeRunner())
+    assert captured == [expected]
+
+
+@pytest.mark.parametrize("requested", ["auto", "codex"])
+def test_private_reports_refuse_even_internal_reviewers(requested):
+    """Private data cannot be disclosed through either reviewer selection path."""
+    assert choose_reviewer({"runner": "agy", "sensitivity": "private"}, requested, {},
+                           {"codex": InternalFakeRunner()}) is None
+
+
+def test_branch_lookup_still_selects_the_matching_report_entry(tmp_path):
+    """Branch selection remains available when reports contain multiple executions."""
+    entry = {"run_id": "execution", "branch": "agent-run/test"}
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps({"tasks": [entry, {"branch": "agent-run/other"}]}),
+                           encoding="utf-8")
+    assert resolve_entry(ReviewJob("agent-run/test", tmp_path, report=report_path)) == entry
+
+
+def test_matching_both_identifier_fields_counts_one_entry(tmp_path):
+    """One entry matching both fields is not an ambiguous selector."""
+    entry = {"id": "shared", "run_id": "shared"}
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps({"tasks": [entry]}), encoding="utf-8")
+    assert resolve_entry(ReviewJob(f"{report_path}#shared", tmp_path)) == entry
