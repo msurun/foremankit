@@ -2,9 +2,16 @@
 external orchestrator (Claude Code running on DeepSeek/Gemini): each has its own caps and its own counters."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
+from uuid import uuid4
 
-from .state import utc_day, utc_month
+from .state import StateStore, utc_day, utc_month
+
+RESERVATION_TTL_S = 30 * 60  # Seconds until a crashed caller stops holding budget.
+_ACTIVE_RESERVATION: ContextVar[str | None] = ContextVar("budget_reservation", default=None)
 
 # Spend categories. The caps of a category are `daily_usd` / `monthly_usd` in routing.yaml `budget:`, with this prefix.
 DELEGATION = "delegation"
@@ -113,17 +120,76 @@ def check(state: dict[str, Any], budget_cfg: dict[str, Any], now: float, est_usd
     Returns None if the budget is sufficient.
     """
     day_spent, month_spent = spent(state, now, category)
+    reserved_usd = _reserved_usd(state, now, category)
+    day_spent += reserved_usd
+    month_spent += reserved_usd
     daily_limit, monthly_limit = caps(budget_cfg, category)
     label = "" if category == DELEGATION else f"{category} "
-    if daily_limit is not None and day_spent + est_usd > daily_limit:
+    if _exceeds_cap(day_spent, est_usd, daily_limit):
         return f"{label}daily budget (${day_spent:.4f} spent + ~${est_usd:.4f} > ${daily_limit:.2f})"
-    if monthly_limit is not None and month_spent + est_usd > monthly_limit:
+    if _exceeds_cap(month_spent, est_usd, monthly_limit):
         return f"{label}monthly budget (${month_spent:.4f} spent + ~${est_usd:.4f} > ${monthly_limit:.2f})"
     return None
 
 
 def record(state: dict[str, Any], now: float, usd: float, category: str = DELEGATION) -> None:
     """Record the specified USD amount for the current day and month: in the total and in its category."""
+    if category == DELEGATION:
+        release(state, _ACTIVE_RESERVATION.get())
     for counters in (_spend(state, now), _category_spend(state, now, category)):
         counters["day_usd"] = round(float(counters["day_usd"]) + usd, 8)
         counters["month_usd"] = round(float(counters["month_usd"]) + usd, 8)
+
+
+class BudgetExceeded(ValueError):
+    """Admission failed; raise the configured cap or wait for budget to become available."""
+
+
+def _exceeds_cap(spent_usd: float, estimate_usd: float, cap_usd: float | None) -> bool:
+    return cap_usd is not None and (
+        cap_usd <= 0 or spent_usd >= cap_usd or spent_usd + estimate_usd > cap_usd)
+
+
+def _reserved_usd(state: dict[str, Any], now: float, category: str) -> float:
+    reservations = state.get("budget_reservations", {})
+    # Outstanding work can finish after midnight, so hold its USD against both current periods.
+    return sum(entry["usd"] for entry in reservations.values()
+               if entry["expires_at"] > now and entry["category"] == category)
+
+
+def reserve(store: StateStore, budget_cfg: dict[str, Any], now: float, est_usd: float) -> str:
+    """Atomically reserve delegated USD; return its identifier or raise BudgetExceeded."""
+    reservation_id = uuid4().hex
+
+    def admit(state: dict[str, Any]) -> None:
+        """Check and hold estimated USD within one locked state update."""
+        reason = check(state, budget_cfg, now, est_usd)
+        if reason:
+            raise BudgetExceeded(f"{reason}; raise the cap or wait for budget to become available")
+        reservations = state.setdefault("budget_reservations", {})
+        expired = [key for key, entry in reservations.items() if entry["expires_at"] <= now]
+        for key in expired:
+            del reservations[key]
+        reservations[reservation_id] = {
+            "usd": est_usd, "category": DELEGATION, "expires_at": now + RESERVATION_TTL_S}
+
+    store.update(admit)
+    return reservation_id
+
+
+def release(state: dict[str, Any], reservation_id: str | None) -> None:
+    """Release a reservation, including one already settled or expired."""
+    state.get("budget_reservations", {}).pop(reservation_id, None)
+
+
+@contextmanager
+def admission(store: StateStore, budget_cfg: dict[str, Any], now: float,
+              est_usd: float) -> Iterator[None]:
+    """Hold budget until recording settles it, or release it when the call exits."""
+    reservation_id = reserve(store, budget_cfg, now, est_usd)
+    context_token = _ACTIVE_RESERVATION.set(reservation_id)
+    try:
+        yield
+    finally:
+        _ACTIVE_RESERVATION.reset(context_token)
+        store.update(lambda state: release(state, reservation_id))

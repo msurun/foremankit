@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from . import delegation, netguard, prompting, reasoning
+from . import budget, delegation, netguard, prompting, reasoning
 from .price_order import order_by_price
 from .records import (
     MAX_OUTPUT_CAP,
@@ -241,9 +241,26 @@ class ChainRun:
             if not acquired:
                 return DEFER, "busy: another request is using it"
         try:
-            result = self.router.caller.call(candidate, self._attempt_context(),
-                                             self.resume.seed() if self.resume else None)
+            result = self._call_with_budget(candidate)
         finally:
             if slot is not None:
                 slot.release()
         return (SKIP, result) if isinstance(result, str) else (OK, result)
+
+
+    def _call_with_budget(self, candidate: Candidate) -> dict[str, Any] | str:
+        """Reserve paid work immediately before sending, after any slot wait."""
+        if candidate.provider.free:
+            return self._call_candidate(candidate)
+        estimate_usd = budget.worst_case_usd(candidate.price, self.ctx.est_in, candidate.send_max)
+        budget_cfg = self.router.routing.get("budget") or {}
+        try:
+            with budget.admission(self.router.store, budget_cfg, self.router.clock(), estimate_usd):
+                return self._call_candidate(candidate)
+        except budget.BudgetExceeded as error:
+            return str(error)
+
+    def _call_candidate(self, candidate: Candidate) -> dict[str, Any] | str:
+        """Send the next attempt with its optional saved answer."""
+        return self.router.caller.call(candidate, self._attempt_context(),
+                                       self.resume.seed() if self.resume else None)
