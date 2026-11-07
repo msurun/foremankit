@@ -37,6 +37,7 @@ class _MergeSource:
     branch: str
     commit_hash: str
     was_clean: bool
+    previous_head: str
 
 
 class MergeExecution(NamedTuple):
@@ -131,7 +132,8 @@ def _verify_preconditions(project: Path, report: dict, options: MergeOptions) ->
     _check_target_files_clean(project, files)
     _check_no_merge_in_progress(project)
     was_clean = not git(["status", "--porcelain"], project).strip()
-    return _MergeSource(branch, commit_hash, was_clean)
+    previous_head = git(["rev-parse", "HEAD"], project).strip()
+    return _MergeSource(branch, commit_hash, was_clean, previous_head)
 
 
 def _format_merge_message(branch: str, summary: str) -> str:
@@ -205,8 +207,7 @@ def _run_post_merge_recheck(
     # Post-merge verification failed on the merged tree. We do NOT roll back or reset;
     # we preserve both the merge commit and the branch for the human lead to decide.
     # We mention the undo command in the detail text only.
-    undo = ("git reset --hard ORIG_HEAD" if source.was_clean
-            else f"git revert -m 1 {commit_hash} (preserves other uncommitted changes)")
+    undo = _recovery_guidance(source, commit_hash)
     detail = (
         f"{output_tail.strip()}\n"
         f"Recheck failed after merge; branch {source.branch} kept. "
@@ -220,13 +221,31 @@ def _run_post_merge_recheck(
     }
 
 
+def _recovery_guidance(source: _MergeSource, commit_hash: str) -> str:
+    """Describe manual recovery without risking owner edits or intervening commits."""
+    if not source.was_clean:
+        return f"git revert -m 1 {commit_hash} (preserves other uncommitted changes)"
+    # ORIG_HEAD can change during a long recheck; the locked snapshot cannot.
+    # A clean starting tree alone does not authorize discarding later owner work.
+    return (
+        f"git reset --hard {source.previous_head} only if HEAD is still {commit_hash} "
+        "and the working tree and index are still clean; "
+        "otherwise preserve intervening commits and local changes and plan recovery manually."
+    )
+
+
 def _safe_delete_branch(project: Path, source: _MergeSource) -> str:
     """Delete the merged branch; return error message on failure without raising."""
     try:
-        current_tip = git(["rev-parse", f"refs/heads/{source.branch}^{{commit}}"], project).strip()
-        if current_tip != source.commit_hash:
-            return f"Source branch {source.branch} advanced after the merge; branch kept."
-        delete_branch(project, source.branch)
+        # Keep cooperating writers out between verification and deletion.
+        with git_lock(project):
+            current_tip = git(
+                ["rev-parse", f"refs/heads/{source.branch}^{{commit}}"], project,
+            ).strip()
+            if current_tip != source.commit_hash:
+                return f"Source branch {source.branch} advanced after the merge; branch kept."
+            # delete_branch takes this same non-reentrant lock, so use Git directly.
+            git(["branch", "-D", source.branch], project)
         return ""
     except AgentGitError as error:
         # In plain words:
