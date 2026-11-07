@@ -598,11 +598,12 @@ def replace_with_directory(project: Path) -> None:
 
 def test_directory_replacement_restores_the_original_file(repo):
     """Child cleanup must finish before restoring the ancestor file."""
+    original = (repo / "module.py").read_bytes()
     runner = FakeRunner()
     runner.action = replace_with_directory
     result = ask(make_job(repo), runner=runner)
     assert "rollback failed" not in result["error"]
-    assert (repo / "module.py").read_bytes() == b"VALUE = 1\n"
+    assert (repo / "module.py").read_bytes() == original
 
 
 @pytest.mark.parametrize("working_change", [False, True])
