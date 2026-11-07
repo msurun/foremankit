@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from foremankit import agent_merge
+from foremankit import agent_git, agent_merge
 from foremankit.agent_merge import (
     MergeOptions,
     MergeRefused,
@@ -47,9 +47,7 @@ class MergeLockProbe:
 
     def execute(self, arguments: list[str], project: Path) -> str:
         """Require ownership for validation, merging, recovery and HEAD capture."""
-        # Branch cleanup follows the recheck and intentionally has its own lock policy.
-        is_branch_cleanup = arguments[0] == "rev-parse" and arguments[1].startswith("refs/heads/")
-        assert self.is_held or is_branch_cleanup
+        assert self.is_held
         self.commands.append(arguments)
         return self.run_git(arguments, project)
 
@@ -59,6 +57,7 @@ def merge_lock_probe(monkeypatch: pytest.MonkeyPatch) -> MergeLockProbe:
     """Instrument lock ownership while retaining real Git operations."""
     probe = MergeLockProbe()
     monkeypatch.setattr(agent_merge, "git_lock", probe.hold)
+    monkeypatch.setattr(agent_git, "git_lock", probe.hold)
     monkeypatch.setattr(agent_merge, "git", probe.execute)
     return probe
 
@@ -128,7 +127,7 @@ def test_clean_merge_creates_merge_commit_with_two_parents_and_deletes_branch(
     assert branch_listing == ""
     assert result["merge_commit"] == git(repo, "rev-parse", "HEAD").strip()
     assert ["rev-parse", "HEAD"] in merge_lock_probe.commands
-    assert merge_lock_probe.acquisitions == 1
+    assert merge_lock_probe.acquisitions == 2
 
 
 def test_conflict_aborts_merge_preserves_working_tree_and_names_conflicts(
@@ -281,7 +280,8 @@ def test_recheck_fails_preserves_merge_and_branch_with_status_and_detail(
     assert result["status"] == "check_failed_after_merge"
     assert result["merge_commit"] != ""
     assert "lint error on feature_broken.py" in result["detail"]
-    assert "git reset --hard ORIG_HEAD" in result["detail"]
+    previous_head = git(repo, "rev-parse", "HEAD^1").strip()
+    assert f"git reset --hard {previous_head}" in result["detail"]
     assert (repo / "feature_broken.py").exists()
     assert git(repo, "rev-parse", "--verify", "agent-run/recheck-fail").strip() != ""
 
@@ -497,3 +497,52 @@ def test_failed_recheck_recommends_revert_when_owner_has_edits(repo: Path) -> No
     assert f"git revert -m 1 {result['merge_commit']}" in result["detail"]
     assert "git reset --hard" not in result["detail"]
     assert (repo / "base.py").read_text(encoding="utf-8") == "owner edits\n"
+
+
+def test_branch_verification_and_deletion_share_one_lock(
+    repo: Path, merge_lock_probe: MergeLockProbe,
+) -> None:
+    """Cleanup holds a single non-reentrant lock from tip verification through deletion."""
+    report = prepare_feature(repo)
+    result = merge_branch(repo, report, MergeOptions())
+    assert result["status"] == "merged"
+    assert merge_lock_probe.acquisitions == 2
+    assert merge_lock_probe.commands[-2:] == [
+        ["rev-parse", f"refs/heads/{report['branch']}^{{commit}}"],
+        ["branch", "-D", report["branch"]],
+    ]
+
+
+def test_failed_recheck_pins_recovery_despite_changed_original_head(repo: Path) -> None:
+    """A mutable Git recovery ref cannot change the recommended recovery target."""
+    report = prepare_feature(repo)
+    previous_head = git(repo, "rev-parse", "HEAD").strip()
+
+    def fail_after_changing_original_head() -> tuple[bool, str]:
+        """Simulate another Git operation replacing ORIG_HEAD during validation."""
+        git(repo, "update-ref", "ORIG_HEAD", report["branch"])
+        return False, "failed"
+
+    result = merge_branch(repo, report, MergeOptions(recheck=fail_after_changing_original_head))
+    assert f"git reset --hard {previous_head}" in result["detail"]
+    assert "ORIG_HEAD" not in result["detail"]
+    assert git(repo, "rev-parse", "ORIG_HEAD").strip() != previous_head
+    assert git(repo, "rev-parse", "HEAD").strip() == result["merge_commit"]
+
+
+def test_failed_recheck_guards_recovery_when_head_advances(repo: Path) -> None:
+    """Recovery advice protects commits created while the unlocked check runs."""
+    report = prepare_feature(repo)
+    previous_head = git(repo, "rev-parse", "HEAD").strip()
+
+    def fail_after_advancing_head() -> tuple[bool, str]:
+        """Create intervening owner work while the recheck is running."""
+        commit_all(repo, {"later.py": "later = True\n"}, "later owner work")
+        return False, "failed"
+
+    result = merge_branch(repo, report, MergeOptions(recheck=fail_after_advancing_head))
+    assert f"git reset --hard {previous_head}" in result["detail"]
+    assert f"only if HEAD is still {result['merge_commit']}" in result["detail"]
+    assert "working tree and index are still clean" in result["detail"]
+    assert "otherwise preserve intervening commits" in result["detail"]
+    assert git(repo, "rev-parse", "HEAD^1").strip() == result["merge_commit"]
