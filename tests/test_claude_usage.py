@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Lock
+from unittest.mock import Mock
 
 import pytest
 
@@ -248,3 +251,48 @@ def test_report_on_corrupt_json_returns_all_none(tmp_path):
         "baseline_age_s": None,
         "delta": None,
     }
+
+
+@pytest.mark.parametrize("first_read", ["{", UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")])
+def test_a_transient_decoding_failure_is_retried(tmp_path, monkeypatch, first_read) -> None:
+    """A second complete document survives a transient partial or undecodable read."""
+    read_text = Mock(side_effect=[first_read, '{"runs": 7}'])
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert claude_usage._load(tmp_path / "state.json") == {"runs": 7}
+    assert read_text.call_count == 2
+
+
+def test_replacement_failure_preserves_the_previous_document(tmp_path, monkeypatch) -> None:
+    """Failed publication reports the error and removes the writer's temporary file."""
+    path = tmp_path / "state.json"
+    claude_usage._save(path, {"runs": 7})
+    monkeypatch.setattr(claude_usage.os, "replace", Mock(side_effect=OSError("replace failed")))
+    with pytest.raises(OSError, match="replace failed"):
+        claude_usage._save(path, {"runs": 8})
+    assert claude_usage._load(path) == {"runs": 7}
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_same_process_saves_use_distinct_temporary_files(tmp_path, monkeypatch) -> None:
+    """Both writers stage their own complete file before either can publish."""
+    path = tmp_path / "usage.json"
+    barrier = Barrier(2)
+    replacement_lock = Lock()
+    staged_paths = []
+    replace = claude_usage.os.replace
+
+    def replace_after_both_writes(temporary, destination):
+        """Hold both staged files before ordering Windows replacements."""
+        staged_paths.append(Path(temporary))
+        barrier.wait(timeout=5)
+        with replacement_lock:
+            replace(temporary, destination)
+
+    monkeypatch.setattr(claude_usage.os, "replace", replace_after_both_writes)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(claude_usage._save, path, {"runs": 1})
+        second = executor.submit(claude_usage._save, path, {"runs": 2})
+        first.result(timeout=10)
+        second.result(timeout=10)
+    assert len(set(staged_paths)) == 2
+    assert list(tmp_path.iterdir()) == [path]

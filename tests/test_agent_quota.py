@@ -7,9 +7,11 @@ import copy
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from foremankit import agent_quota
 from foremankit.agent_quota import (
     PROBE_WINDOW_S,
     QUOTA_TEXT,
@@ -337,3 +339,41 @@ def test_limit_hit_is_frozen_and_message_defaults_empty():
     assert hit.message == ""
     with pytest.raises(FrozenInstanceError):
         hit.now = 2000.0
+
+
+@pytest.mark.parametrize("first_read", ["{", UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")])
+def test_a_transient_decoding_failure_is_retried(tmp_path, monkeypatch, first_read) -> None:
+    """A second complete document survives a transient partial or undecodable read."""
+    read_text = Mock(side_effect=[first_read, '{"runs": 7}'])
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert agent_quota.load_state(tmp_path / "state.json") == {"runs": 7}
+    assert read_text.call_count == 2
+
+
+def test_replacement_failure_preserves_the_previous_document(tmp_path, monkeypatch) -> None:
+    """Failed publication reports the error and removes the writer's temporary file."""
+    path = tmp_path / "state.json"
+    agent_quota.save_state(path, {"runs": 7})
+    monkeypatch.setattr(agent_quota.os, "replace", Mock(side_effect=OSError("replace failed")))
+    with pytest.raises(OSError, match="replace failed"):
+        agent_quota.save_state(path, {"runs": 8})
+    assert agent_quota.load_state(path) == {"runs": 7}
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_readers_keep_the_complete_document_until_replacement(tmp_path, monkeypatch) -> None:
+    """The destination stays unchanged while the new complete document is staged."""
+    path = tmp_path / "state.json"
+    save_state(path, {"runs": 7})
+    replace = agent_quota.os.replace
+
+    def inspect_then_replace(temporary, destination):
+        """Check the old destination before publishing the staged document."""
+        assert load_state(path) == {"runs": 7}
+        assert json.loads(Path(temporary).read_text(encoding="utf-8")) == {"runs": 8}
+        assert Path(temporary).parent == path.parent
+        replace(temporary, destination)
+
+    monkeypatch.setattr(agent_quota.os, "replace", inspect_then_replace)
+    save_state(path, {"runs": 8})
+    assert load_state(path) == {"runs": 8}

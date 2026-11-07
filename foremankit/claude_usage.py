@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -189,15 +190,32 @@ def _points(last: dict, baseline: dict, prefix: str) -> int | None:
 def _load(path: Path) -> dict[str, Any]:
     """Read the JSON state file, returning empty slots when it is missing or corrupt."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _read_json(path)
     except (OSError, ValueError):
         return {"last": None, "baseline": None}
     return data if isinstance(data, dict) else {"last": None, "baseline": None}
 
 
+def _read_json(path: Path) -> Any:
+    """Retry one decoding failure in case a legacy writer is still publishing."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _save(path: Path, state: dict[str, Any]) -> None:
     """Write state atomically through a temporary file in the target folder."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
-    os.replace(tmp_path, path)
+    # Each writer owns its file; closing before replacement also works on Windows.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f"{path.name}.", delete=False,
+    ) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(json.dumps(state, indent=1))
+            temporary.close()
+            os.replace(temporary_path, path)
+        finally:
+            temporary.close()
+            temporary_path.unlink(missing_ok=True)
