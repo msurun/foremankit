@@ -257,3 +257,71 @@ def test_router_mode_is_detected_from_the_vscode_settings(tmp_path, monkeypatch)
 
     (tmp_path / SETTINGS_JSON).write_text('{"editor.fontSize": 14}', encoding="utf-8")
     assert installer.router_mode_active() is False
+
+
+@pytest.mark.parametrize(("remove", "expected_entries"), [(False, 2), (True, 1)])
+def test_mixed_hook_entries_keep_user_commands_during_update_and_removal(
+    remove: bool, expected_entries: int,
+) -> None:
+    """Updating or removing a shared entry preserves its matcher and user command."""
+    user_hook = {"type": "command", "command": "user-notify.py", "timeout": 30}
+    shared_entry = {"matcher": INSTALL.HOOK_TOOL, "hooks": [
+        {"type": "command", "command": INSTALL.HOOK_MARK}, user_hook]}
+    hooks = {"PostToolUse": [shared_entry]}
+
+    INSTALL._apply_notify(hooks, Path("python"), remove)
+
+    assert hooks["PostToolUse"][0] == {"matcher": INSTALL.HOOK_TOOL, "hooks": [user_hook]}
+    assert len(hooks["PostToolUse"]) == expected_entries
+
+
+def test_restore_skips_settings_when_the_snapshot_copy_is_missing(
+    sandbox: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An incomplete snapshot must leave the live settings bytes untouched and explain why."""
+    settings = write_tracked_file(sandbox, SETTINGS_JSON, SETTINGS_JSON_BYTES)
+    installer = INSTALL.Installer(dry=False)
+    installer.take_snapshot()
+    (INSTALL.STATE_DIR / "files" / SETTINGS_JSON).unlink()
+
+    installer.restore_original()
+
+    assert settings.read_bytes() == SETTINGS_JSON_BYTES
+    assert "snapshot copy missing" in capsys.readouterr().out
+    assert list(sandbox.glob(f"{SETTINGS_JSON}.bak-foremankit-*")) == []
+
+
+def test_removing_legacy_rules_preserves_the_current_block_and_user_text(sandbox: Path) -> None:
+    """Migration removes only the AgentKit block, leaving current rules intact."""
+    current_block = f"{INSTALL.BEGIN}\ncurrent rules\n{INSTALL.END}"
+    legacy_block = f"{INSTALL.LEGACY_BEGIN}\nold rules\n{INSTALL.LEGACY_END}"
+    target = sandbox / CLAUDE_MD
+    target.write_text(f"user rules\n{legacy_block}\n{current_block}\n", encoding="utf-8")
+
+    INSTALL.Installer(dry=False).remove_legacy_rules_block()
+
+    assert target.read_text(encoding="utf-8") == f"user rules\n\n\n{current_block}\n"
+
+
+def test_restoring_external_registrations_accepts_null_mcp_servers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A null MCP mapping represents no registered servers and needs no removal."""
+    installer = INSTALL.Installer(dry=False)
+    monkeypatch.setattr(installer, "_read_json", lambda path: {"mcpServers": None})
+    monkeypatch.setattr(installer, "_snapshot_record", lambda: Path("snapshot.json"))
+    monkeypatch.setattr(installer, "register_mcp", pytest.fail)
+    monkeypatch.setattr(INSTALL, "VSCODE_TRACKED", ())
+
+    installer.restore_external_registrations()
+
+
+def test_gateway_references_treats_a_null_claude_env_as_empty(
+    sandbox: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A null env mapping has no gateway reference and must not interrupt uninstall."""
+    write_tracked_file(sandbox, SETTINGS_JSON, b'{"env": null}\n')
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.setattr(INSTALL.Installer, "vscode_user_dir", staticmethod(lambda: sandbox))
+
+    assert INSTALL.Installer(dry=False).gateway_references() == []

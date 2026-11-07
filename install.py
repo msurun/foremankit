@@ -233,8 +233,14 @@ def _tool_entry(command: str) -> dict:
 
 
 def _without_marked(entries: list, mark: str) -> list:
-    """The hook entries that do NOT run a command containing `mark`, i.e. everything that is not ours."""
-    return [entry for entry in entries if not any(mark in hook.get("command", "") for hook in entry.get("hooks", []))]
+    """Remove marked commands while preserving other hooks and their entry metadata."""
+    kept = []
+    for entry in entries:
+        remaining_hooks = [hook for hook in entry.get("hooks", [])
+                           if mark not in hook.get("command", "")]
+        if remaining_hooks:
+            kept.append({**entry, "hooks": remaining_hooks})
+    return kept
 
 
 def _store_event(hooks: dict, event: str, kept: list) -> None:
@@ -434,6 +440,9 @@ class Installer:
     def _restore_one(self, key: str, existed: bool, snapshot_bytes: bytes | None) -> None:
         """Put one tracked file back to the snapshot state, or delete it if it did not exist before."""
         target = self.tracked_path(key)
+        if existed and snapshot_bytes is None:
+            self.say(f"skip restore {target}: snapshot copy missing; recover it in {STATE_DIR}")
+            return
         if not existed:
             if target.exists():
                 self.backup(target)
@@ -446,7 +455,7 @@ class Installer:
             self.say(f"restore {target} from snapshot")
             if not self.dry:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(snapshot_bytes or b"")
+                target.write_bytes(snapshot_bytes)
 
     def restore_tracked(self, key: str) -> None:
         """Bring back ONE tracked file that existed before the installation (no-op otherwise)."""
@@ -477,7 +486,7 @@ class Installer:
         """Undo external integrations only when this installation is represented in state."""
         snapshot = self._read_json(self._snapshot_record()) or {"existed": {}}
         config = self._read_json(Path.home() / ".claude.json") or {}
-        server = config.get("mcpServers", {}).get(MCP_NAME, {})
+        server = (config.get("mcpServers") or {}).get(MCP_NAME, {})
         if str(ROOT).lower() in json.dumps(server).replace("\\\\", "\\").lower():
             self.register_mcp(self.venv_python(), remove=True)
         if any(key in snapshot["existed"] for key in VSCODE_TRACKED):
@@ -680,7 +689,7 @@ class Installer:
         port = (yaml_load(ROOT / "config" / "orchestrator.yaml") or {}).get("port", 8081)
         needle = f"127.0.0.1:{port}"
         found = list(self._leftover_gateway_env(self.vscode_user_dir() / "settings.json"))
-        env_of_claude = (self._read_json(CLAUDE_HOME / "settings.json") or {}).get("env", {})
+        env_of_claude = (self._read_json(CLAUDE_HOME / "settings.json") or {}).get("env") or {}
         if needle in str(env_of_claude.get("ANTHROPIC_BASE_URL", "")):
             found.append(f"ANTHROPIC_BASE_URL in {CLAUDE_HOME / 'settings.json'} (env)")
         if needle in os.environ.get("ANTHROPIC_BASE_URL", ""):
@@ -807,7 +816,7 @@ class Installer:
             return
         head, rest = current.split(LEGACY_BEGIN, 1)
         _, tail = rest.split(LEGACY_END, 1)
-        self.write(target, self.merged_claude_md(f"{head}\n{tail}", None))
+        self.write(target, f"{head}\n{tail}")
 
     def remove_legacy_tasks(self) -> None:
         """Drop the old AgentKit autostart tasks from the VS Code tasks.json; user tasks stay.
