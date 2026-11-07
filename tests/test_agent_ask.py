@@ -1,4 +1,6 @@
-"""Tests for foremankit.agent_ask: read-only questions, usage parsing, the git guard and batches."""
+"""Tests for foremankit.agent_ask: read-only questions, usage parsing, the git guard and batches.
+Regression cases protect owner bytes and staged content from runner writes.
+"""
 from __future__ import annotations
 
 import json
@@ -41,11 +43,17 @@ def commit_all(repo: Path, files: dict[str, str], message: str = "c") -> None:
 class FakeRunner:
     """Stands in for a headless agent: writes `writes` into the folder and returns the canned raw output."""
 
-    def __init__(self, name="opencode", model="fake-model", raw="", reply="flattened reply", writes=None,
-                 allow=True, timed_out=False, raises=None):
+    def __init__(self, name="opencode", model="fake-model", raw="", reply="flattened reply",
+                 **options):
+        """Configure canned output and optional write, eligibility and failure behavior."""
         self.name, self.model, self.raw, self.reply = name, model, raw, reply
-        self.writes, self.allow, self.timed_out, self.raises = writes or {}, allow, timed_out, raises
+        self.writes = options.get("writes") or {}
+        self.allow = options.get("allow", True)
+        self.timed_out = options.get("timed_out", False)
+        self.raises = options.get("raises")
         self.calls: list[str] = []
+        self.exit_code = 0
+        self.action = lambda project: None
 
     def eligible(self, sensitivity: str) -> bool:
         """The fake may receive what `allow` says."""
@@ -55,9 +63,11 @@ class FakeRunner:
         """Record the call, write the files into `cwd` and return the canned reply."""
         self.calls.append(prompt)
         write_files(cwd, self.writes)
+        self.action(cwd)
         if self.raises:
             raise self.raises
-        return RunnerResult(self.reply, timed_out=self.timed_out, raw=self.raw)
+        return RunnerResult(self.reply, timed_out=self.timed_out, raw=self.raw,
+                            exit_code=self.exit_code)
 
 
 @pytest.fixture
@@ -259,15 +269,16 @@ def test_ask_deletes_an_untracked_file_the_agent_created(repo):
     assert git(repo, "status", "--porcelain") == ""
 
 
-def test_ask_leaves_paths_that_were_dirty_before_the_run(repo):
-    (repo / "README.md").write_text("dirty\n", encoding="utf-8")
-    (repo / "scratch.txt").write_text("before\n", encoding="utf-8")
+def test_ask_restores_paths_that_were_dirty_before_the_run(repo):
+    (repo / "README.md").write_bytes(b"dirty\n")
+    (repo / "scratch.txt").write_bytes(b"before\n")
     fake = FakeRunner(raw=oc(oc_text("answer")),
                       writes={"README.md": "agent\n", "scratch.txt": "after\n"})
     result = ask(make_job(repo), runner=fake)
-    assert result["ok"] is True and result["modified_files"] == []
-    assert (repo / "README.md").read_text(encoding="utf-8") == "agent\n"
-    assert (repo / "scratch.txt").read_text(encoding="utf-8") == "after\n"
+    assert result["ok"] is False
+    assert result["modified_files"] == ["README.md", "scratch.txt"]
+    assert (repo / "README.md").read_bytes() == b"dirty\n"
+    assert (repo / "scratch.txt").read_bytes() == b"before\n"
 
 
 def test_ask_reads_the_answer_from_agy_json(tmp_path, repo):
@@ -440,6 +451,119 @@ def test_batch_stops_at_the_provider_limit_and_reports_the_rest(repo, tmp_path):
                      state_path=tmp_path / "quota.json")
     runner = FakeRunner(raw=LIMIT_RAW)
     results = ask_batch(batch, runner=runner)
-    assert [r["ok"] for r in results] == [False] * 4
+    assert [result["ok"] for result in results] == [False] * 4
     assert len(runner.calls) == 1   # the other three never started
-    assert all(r["error"].startswith("provider_limit") for r in results)
+    assert all(result["error"].startswith("provider_limit") for result in results)
+
+
+@pytest.mark.parametrize("runner_name", ["codex", "agy", "opencode"])
+def test_nonzero_runner_exit_is_a_failure(repo, runner_name):
+    """A synthetic FAIL reply must never become a successful answer."""
+    runner = FakeRunner(name=runner_name, reply="FAIL authentication refused")
+    runner.exit_code = 1
+    result = ask(make_job(repo, runner=runner_name), runner=runner)
+    assert result["ok"] is False
+    assert result["answer"] == ""
+    assert "code 1" in result["error"] and "authentication" in result["error"]
+
+
+@pytest.mark.parametrize("runner_name, raw", [
+    ("codex", oc({"type": "turn.failed", "error": {"message": "authentication refused"}})),
+    ("agy", json.dumps({"status": "ERROR", "error": {"message": "authentication refused"}})),
+])
+def test_failed_provider_turn_without_an_answer_is_reported(repo, runner_name, raw):
+    """Zero process status does not conceal a failed provider turn."""
+    result = ask(make_job(repo), runner=FakeRunner(name=runner_name, raw=raw))
+    assert result["ok"] is False
+    assert result["answer"] == ""
+    assert "authentication refused" in result["error"]
+
+
+@pytest.mark.parametrize("runner_name, raw", [
+    ("codex", oc({"type": "turn.failed"}, {"type": "item.completed", "item": {
+        "type": "agent_message", "text": "recovered"}})),
+    ("agy", json.dumps({"status": "ERROR", "response": "recovered"})),
+])
+def test_a_successful_runner_can_recover_from_a_provider_error(repo, runner_name, raw):
+    """A final answer after a transient event remains usable."""
+    result = ask(make_job(repo), runner=FakeRunner(name=runner_name, raw=raw))
+    assert result["ok"] is True
+    assert result["answer"] == "recovered"
+
+
+def prepare_owner_edits(repo: Path, owner_state: str) -> None:
+    """Arrange owner changes in either or both git layers."""
+    if owner_state == "staged":
+        (repo / "module.py").write_bytes(b"owner staged\r\n")
+        git(repo, "add", "module.py")
+    (repo / "module.py").write_bytes(b"owner working\r\n\x00")
+
+
+@pytest.mark.parametrize("owner_state", ["unstaged", "staged", "untracked"])
+@pytest.mark.parametrize("runner_action", ["write", "delete", "stage", "raise"])
+def test_rollback_preserves_exact_owner_bytes_and_index(repo, owner_state, runner_action):
+    """Repeated edits, deletions, staging and exceptions preserve both owner layers."""
+    prepare_owner_edits(repo, owner_state)
+    path = owner_path(repo, owner_state)
+    index_path = repo / ".git" / "index"
+    original_index = index_path.read_bytes()
+    runner = make_mutating_runner(path, runner_action)
+    result = ask(make_job(repo), runner=runner)
+    assert result["ok"] is False and result["answer"] == ""
+    assert result["modified_files"] == [path]
+    assert (repo / path).read_bytes() == b"owner working\r\n\x00"
+    assert index_path.read_bytes() == original_index
+
+
+def make_mutating_runner(path: str, runner_action: str) -> FakeRunner:
+    """Build a runner that mutates a path and optionally stages, deletes or raises."""
+    runner = FakeRunner(writes={path: "runner content"})
+    if runner_action == "delete":
+        runner.action = lambda project: (project / path).unlink()
+    if runner_action == "stage":
+        runner.action = lambda project: git(project, "add", "--", path)
+    if runner_action == "raise":
+        runner.raises = RunnerError("runner failed after writing")
+    return runner
+
+
+@pytest.mark.parametrize("runner_action", ["write", "stage", "raise"])
+def test_rollback_removes_only_new_run_files(repo, runner_action):
+    """New files disappear even when staged or followed by RunnerError."""
+    (repo / "owner.txt").write_bytes(b"owner")
+    original_index = (repo / ".git" / "index").read_bytes()
+    result = ask(make_job(repo), runner=make_mutating_runner("new.txt", runner_action))
+    assert result["ok"] is False and result["answer"] == ""
+    assert result["modified_files"] == ["new.txt"]
+    assert not (repo / "new.txt").exists()
+    assert (repo / "owner.txt").read_bytes() == b"owner"
+    assert (repo / ".git" / "index").read_bytes() == original_index
+
+
+def test_rollback_failure_is_reported(repo, monkeypatch):
+    """Filesystem failures must not be described as successful restoration."""
+    def refuse_restore(path, original):
+        """Simulate a denied write during restoration."""
+        raise PermissionError("restore denied")
+    monkeypatch.setattr(aa, "_revert_one", refuse_restore)
+    result = ask(make_job(repo), runner=FakeRunner(writes={"module.py": "runner"}))
+    assert result["ok"] is False
+    assert "rollback failed" in result["error"] and "restore denied" in result["error"]
+    assert result["modified_files"] == ["module.py"]
+
+
+def owner_path(repo: Path, owner_state: str) -> str:
+    """Return the tracked path or create an existing owner untracked file."""
+    if owner_state == "untracked":
+        (repo / "owner.bin").write_bytes(b"owner working\r\n\x00")
+        return "owner.bin"
+    return "module.py"
+
+
+@pytest.mark.parametrize("runner_name", ["codex", "agy"])
+def test_a_synthetic_failure_without_output_is_reported(repo, runner_name):
+    """Malformed output must not promote a runner-generated failure to an answer."""
+    result = ask(make_job(repo), runner=FakeRunner(name=runner_name, reply="FAIL no usable output"))
+    assert result["ok"] is False
+    assert result["answer"] == ""
+    assert "no usable output" in result["error"]
