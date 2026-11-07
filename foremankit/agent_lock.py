@@ -83,7 +83,8 @@ def _try_create(path: Path) -> bool:
     """Create the lock file exclusively and write our PID; False when somebody else holds it."""
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
+    except (FileExistsError, PermissionError):
+        # Windows reports a lock file that is being deleted as PermissionError: still held, retry.
         return False
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(str(os.getpid()))
