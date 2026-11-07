@@ -67,6 +67,8 @@ def test_nonpositive_slots_mean_no_capacity(slot_count: int) -> None:
         ("HTTP 429", True),
         ("quota exhausted", True),
         ("Free usage limit reached", True),
+        ("429 RESOURCE_EXHAUSTED: capacity", True),
+        ("You have exhausted your capacity on this model", True),
         ("You've hit your usage limit. Try again at 18:49", True),
         ("quota", False),
         ("exhausted", False),

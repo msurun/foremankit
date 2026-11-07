@@ -27,7 +27,7 @@ DEFAULT_BACKOFF_S = [1800, 3600, 7200, 18000]
 PROBE_WINDOW_S = 1800
 QUOTA_TEXT = re.compile(
     r"\b(?:usage limit|hit your limit|limit reached|reached your limit|rate[ -]?limit|"
-    r"too many requests|429|quota (?:exceeded|exhausted)|out of credits|"
+    r"too many requests|429|quota (?:exceeded|exhausted)|resource[_ ]exhausted|exhausted your (?:quota|capacity)|out of credits|"
     r"insufficient credits)\b", re.IGNORECASE,
 )
 NO_DAILY_LIMIT = 0
