@@ -1,12 +1,13 @@
 """Tests for agent_merge: verifying safe merging, conflict abortion, and branch rejection.
 
 Validates all merge preconditions, conflict handling, post-merge recheck hooks,
-and branch deletion behaviors using isolated local git repositories without mocks.
+and branch deletion behaviors using isolated local git repositories and lock instrumentation.
 """
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,46 @@ from foremankit.agent_merge import (
 )
 
 IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@t"]
+
+
+class MergeLockProbe:
+    """Assert merge Git commands run under one lock and recovery finishes before release."""
+
+    def __init__(self) -> None:
+        """Record lock ownership and the commands executed while it is held."""
+        self.is_held = False
+        self.acquisitions = 0
+        self.commands: list[list[str]] = []
+        self.run_git = agent_merge.git
+
+    @contextmanager
+    def hold(self, project: Path) -> Iterator[None]:
+        """Reject nested locks and pending merges at the release boundary."""
+        assert not self.is_held
+        self.is_held = True
+        self.acquisitions += 1
+        try:
+            yield
+        finally:
+            assert not (project / ".git" / "MERGE_HEAD").exists()
+            self.is_held = False
+
+    def execute(self, arguments: list[str], project: Path) -> str:
+        """Require ownership for validation, merging, recovery and HEAD capture."""
+        # Branch cleanup follows the recheck and intentionally has its own lock policy.
+        is_branch_cleanup = arguments[0] == "rev-parse" and arguments[1].startswith("refs/heads/")
+        assert self.is_held or is_branch_cleanup
+        self.commands.append(arguments)
+        return self.run_git(arguments, project)
+
+
+@pytest.fixture
+def merge_lock_probe(monkeypatch: pytest.MonkeyPatch) -> MergeLockProbe:
+    """Instrument lock ownership while retaining real Git operations."""
+    probe = MergeLockProbe()
+    monkeypatch.setattr(agent_merge, "git_lock", probe.hold)
+    monkeypatch.setattr(agent_merge, "git", probe.execute)
+    return probe
 
 
 def git(repo: Path, *args: str) -> str:
@@ -63,19 +104,20 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return project_path
 
 
+def prepare_merge_source(repo: Path, branch: str, files: dict[str, str]) -> dict:
+    """Commit source changes and return to main with a passing merge report."""
+    git(repo, "checkout", "-q", "-b", branch)
+    commit_all(repo, files, "agent commit")
+    git(repo, "checkout", "-q", "main")
+    return {"passed": True, "branch": branch, "files": list(files)}
+
+
 def test_clean_merge_creates_merge_commit_with_two_parents_and_deletes_branch(
-    repo: Path,
+    repo: Path, merge_lock_probe: MergeLockProbe,
 ) -> None:
     """A clean merge creates a 2-parent merge commit on main and removes the branch."""
-    git(repo, "checkout", "-q", "-b", "agent-run/task-1")
-    commit_all(repo, {"new_module.py": "content = 1\n"}, "agent commit")
-    git(repo, "checkout", "-q", "main")
-    report = {
-        "passed": True,
-        "branch": "agent-run/task-1",
-        "files": ["new_module.py"],
-        "summary": "add new module",
-    }
+    report = prepare_merge_source(repo, "agent-run/task-1", {"new_module.py": "content = 1\n"})
+    report["summary"] = "add new module"
     result = merge_branch(repo, report, MergeOptions())
     parents = git(repo, "rev-list", "--parents", "-n", "1", "HEAD").strip().split()
     branch_listing = git(repo, "branch", "--list", "agent-run/task-1").strip()
@@ -84,28 +126,27 @@ def test_clean_merge_creates_merge_commit_with_two_parents_and_deletes_branch(
     assert (repo / "new_module.py").exists()
     assert len(parents) == 3
     assert branch_listing == ""
+    assert result["merge_commit"] == git(repo, "rev-parse", "HEAD").strip()
+    assert ["rev-parse", "HEAD"] in merge_lock_probe.commands
+    assert merge_lock_probe.acquisitions == 1
 
 
 def test_conflict_aborts_merge_preserves_working_tree_and_names_conflicts(
-    repo: Path,
+    repo: Path, merge_lock_probe: MergeLockProbe,
 ) -> None:
     """A merge conflict aborts, leaves working tree untouched, and names conflicting file."""
-    git(repo, "checkout", "-q", "-b", "agent-run/conflict-branch")
-    commit_all(repo, {"base.py": "x = 2\n"}, "agent change")
-    git(repo, "checkout", "-q", "main")
+    report = prepare_merge_source(repo, "agent-run/conflict-branch", {"base.py": "x = 2\n"})
     commit_all(repo, {"base.py": "x = 3\n"}, "main change")
     pre_status = git(repo, "status", "--porcelain")
-    report = {
-        "passed": True,
-        "branch": "agent-run/conflict-branch",
-        "files": ["base.py"],
-    }
     result = merge_branch(repo, report, MergeOptions())
     assert result["status"] == "conflict"
     assert result["merge_commit"] == ""
     assert "base.py" in result["detail"]
     assert git(repo, "status", "--porcelain") == pre_status
     assert git(repo, "rev-parse", "--verify", "agent-run/conflict-branch").strip() != ""
+    assert ["diff", "--name-only", "--diff-filter=U"] in merge_lock_probe.commands
+    assert ["merge", "--abort"] in merge_lock_probe.commands
+    assert merge_lock_probe.acquisitions == 1
 
 
 def test_merge_refused_when_run_did_not_pass(repo: Path) -> None:
@@ -365,6 +406,7 @@ def test_branch_advanced_during_recheck_is_kept(repo: Path) -> None:
     old_tip = git(repo, "rev-parse", report["branch"]).strip()
 
     def advance_branch() -> tuple[bool, str]:
+        """Advance the source during recheck to verify cleanup preserves new work."""
         tree = git(repo, "rev-parse", f"{old_tip}^{{tree}}").strip()
         new_tip = git(repo, "commit-tree", tree, "-p", old_tip, "-m", "later").strip()
         git(repo, "update-ref", f"refs/heads/{report['branch']}", new_tip)
@@ -422,12 +464,12 @@ def defer_merge_commit(arguments: list[str], project: Path) -> str:
 
 
 def test_zero_exit_with_pending_merge_is_aborted(
-    repo: Path, monkeypatch: pytest.MonkeyPatch,
+    repo: Path, monkeypatch: pytest.MonkeyPatch, merge_lock_probe: MergeLockProbe,
 ) -> None:
     """A zero exit with MERGE_HEAD must abort before branch deletion or rechecks."""
     report = prepare_feature(repo)
     old_head = git(repo, "rev-parse", "HEAD")
-    monkeypatch.setattr(agent_merge, "git", defer_merge_commit)
+    merge_lock_probe.run_git = defer_merge_commit
     with pytest.raises(MergeRefused, match="MERGE_HEAD remains"):
         merge_branch(repo, report, MergeOptions())
     assert not (repo / ".git" / "MERGE_HEAD").exists()

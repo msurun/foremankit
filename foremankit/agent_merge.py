@@ -141,11 +141,10 @@ def _format_merge_message(branch: str, summary: str) -> str:
 
 
 def _attempt_merge(project: Path, source_commit_hash: str, message: str) -> MergeExecution:
-    """Attempt a non-fast-forward merge; abort and extract conflicts if unmerged."""
+    """Attempt a merge under the caller's lock; abort and extract conflicts if unmerged."""
     try:
-        with git_lock(project):
-            git(["merge", "--no-ff", "--commit", "-m", message, source_commit_hash], project)
-            _verify_merge_finished(project)
+        git(["merge", "--no-ff", "--commit", "-m", message, source_commit_hash], project)
+        _verify_merge_finished(project)
         commit_hash = git(["rev-parse", "HEAD"], project).strip()
         return MergeExecution(is_conflict=False, commit_hash=commit_hash, conflicts=[])
     except AgentGitError as error:
@@ -238,10 +237,12 @@ def _safe_delete_branch(project: Path, source: _MergeSource) -> str:
 
 def merge_branch(project: Path, report: dict, options: MergeOptions) -> dict:
     """Merge an agent-run branch into the current branch safely with strict preconditions."""
-    source = _verify_preconditions(project, report, options)
-    message = _format_merge_message(source.branch, str(report.get("summary") or ""))
-    # Merge the reviewed snapshot, even if another process advances the branch name.
-    merge_result = _attempt_merge(project, source.commit_hash, message)
+    # Keep validation and recovery together so other requests cannot enter mid-merge.
+    with git_lock(project):
+        source = _verify_preconditions(project, report, options)
+        message = _format_merge_message(source.branch, str(report.get("summary") or ""))
+        # Resolve the source once so the merge uses the snapshot checked above.
+        merge_result = _attempt_merge(project, source.commit_hash, message)
     if merge_result.is_conflict:
         return _conflict_dict(source.branch, merge_result.conflicts)
     if options.recheck is not None:
