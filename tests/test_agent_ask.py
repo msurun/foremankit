@@ -567,3 +567,110 @@ def test_a_synthetic_failure_without_output_is_reported(repo, runner_name):
     assert result["ok"] is False
     assert result["answer"] == ""
     assert "no usable output" in result["error"]
+
+@pytest.mark.parametrize("message", ["boom", "429 usage limit reached"])
+def test_terminal_error_after_text_suppresses_the_answer(repo, message):
+    """Preliminary text cannot hide the terminal provider event."""
+    raw = oc(oc_text("preliminary"), {"type": "error", "error": {"message": message}})
+    result = ask(make_job(repo), runner=FakeRunner(raw=raw))
+    assert not result["ok"] and result["answer"] == ""
+
+
+def test_cleanup_snapshot_failure_suppresses_the_answer(repo, monkeypatch):
+    """An unknown change list does not make failed cleanup safe."""
+    original_status = aa._status
+    runner = FakeRunner(raw=oc(oc_text("answer")))
+    def fail_snapshot(project):
+        """Reject the post-run snapshot."""
+        raise OSError("snapshot denied")
+    runner.action = lambda project: monkeypatch.setattr(aa, "_status", fail_snapshot)
+    result = ask(make_job(repo), runner=runner)
+    monkeypatch.setattr(aa, "_status", original_status)
+    assert not result["ok"] and result["answer"] == ""
+
+
+def replace_with_directory(project: Path) -> None:
+    """Replace an owner file with a directory and child."""
+    (project / "module.py").unlink()
+    (project / "module.py").mkdir()
+    (project / "module.py" / "child").write_bytes(b"agent")
+
+
+def test_directory_replacement_restores_the_original_file(repo):
+    """Child cleanup must finish before restoring the ancestor file."""
+    runner = FakeRunner()
+    runner.action = replace_with_directory
+    result = ask(make_job(repo), runner=runner)
+    assert "rollback failed" not in result["error"]
+    assert (repo / "module.py").read_bytes() == b"VALUE = 1\n"
+
+
+@pytest.mark.parametrize("working_change", [False, True])
+def test_agent_commit_restores_head_and_both_owner_layers(repo, working_change):
+    """Committing staged owner content still violates the read-only contract."""
+    original_head = git(repo, "rev-parse", "HEAD")
+    (repo / "module.py").write_bytes(b"staged")
+    git(repo, "add", "module.py")
+    working_content = b"working" if working_change else b"staged"
+    (repo / "module.py").write_bytes(working_content)
+    index_content = (repo / ".git" / "index").read_bytes()
+    runner = FakeRunner()
+    runner.action = lambda project: git(project, "commit", "-qm", "agent")
+    result = ask(make_job(repo), runner=runner)
+    assert not result["ok"]
+    assert git(repo, "rev-parse", "HEAD") == original_head
+    assert (repo / "module.py").read_bytes() == working_content
+    assert (repo / ".git" / "index").read_bytes() == index_content
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_large_files_use_hashes_without_reading_full_content(repo, monkeypatch, changed):
+    """Large originals remain hash-only and cannot be falsely restored."""
+    path = repo / "large.bin"
+    path.write_bytes(b"a" * 5_000_001)
+    original_read = Path.read_bytes
+    def bounded_read(target):
+        """Reject full-content reads of the large fixture."""
+        assert target != path
+        return original_read(target)
+    monkeypatch.setattr(Path, "read_bytes", bounded_read)
+    runner = FakeRunner(writes={"large.bin": "b" * 5_000_001} if changed else {})
+    result = ask(make_job(repo), runner=runner)
+    assert result["ok"] is not changed
+    assert ("non-restorable" in result["error"]) is changed
+
+
+def test_batch_post_run_quota_update_preserves_concurrent_changes(repo, tmp_path):
+    """Quota errors must mutate fresh state after the runner releases control."""
+    batch = make_batch(tmp_path, repo)
+    runner = FakeRunner(raw=LIMIT_RAW)
+    runner.action = lambda project: aa.agent_quota.update_state(
+        batch.state_path, lambda state: state.update(concurrent="preserved"))
+    ask_batch(batch, runner=runner)
+    assert aa.agent_quota.load_state(batch.state_path)["concurrent"] == "preserved"
+
+
+def test_read_only_created_file_is_removed(repo):
+    """Windows requires the read-only attribute cleared before unlink."""
+    runner = FakeRunner(writes={"new.txt": "agent"})
+    runner.action = lambda project: (project / "new.txt").chmod(0o444)
+    result = ask(make_job(repo), runner=runner)
+    assert "rollback failed" not in result["error"]
+    assert not (repo / "new.txt").exists()
+
+
+def test_index_is_restored_through_closed_sibling_replacement(repo, monkeypatch):
+    """Index publication must use replacement rather than an in-place write."""
+    replacements = []
+    original_replace = aa.os.replace
+    def record_replace(source, destination):
+        """Verify the temporary index is closed and lives beside its destination."""
+        source_path = Path(source)
+        assert source_path.parent == Path(destination).parent
+        with source_path.open("ab"):
+            pass
+        replacements.append(Path(destination).name)
+        original_replace(source, destination)
+    monkeypatch.setattr(aa.os, "replace", record_replace)
+    ask(make_job(repo), runner=FakeRunner(writes={"module.py": "agent"}))
+    assert "index" in replacements
