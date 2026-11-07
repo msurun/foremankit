@@ -1,6 +1,6 @@
 """`foremankit agent-ask`: ask a headless coding agent ONE read-only question about a folder.
 The answer, token counts and tool calls are read from the runner's raw JSON, and content snapshots detect changes.
-The working tree and index are restored to their pre-run state after any change. Nothing is ever committed.
+Normal files and the index are restored; sensitive and large files require owner recovery.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import stat
 import tempfile
 import time
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ USAGE_KEYS = ("tokens_in", "tokens_out", "tool_calls", "thinking_tokens", "cache
 QUESTION_SUFFIXES = {".md", ".txt"}
 SNAPSHOT_CONTENT_LIMIT_BYTES = 5_000_000  # Retain at most 5 MB per regular file.
 HASH_CHUNK_BYTES = 64 * 1024  # Bound transient hashing memory to 64 KiB.
+SENSITIVE_PATTERNS = (".env", ".env.*", "*.key", "*.pem", "secrets/**", ".npmrc", "*.pfx")
+SENSITIVE_EXCLUSIONS = (":(exclude,glob)**/.git/**", ":(exclude,glob)**/node_modules/**")
 QUOTA_TEXT_MAX_CHARS = 300      # a real quota refusal is a short message
 
 
@@ -378,6 +381,7 @@ def _status(project: Path) -> ProjectSnapshot | None:
     except vcs.AgentGitError:
         return None
     names = vcs.git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], project)
+    names += _sensitive_names(project)
     files = {name: _read_file(project / name) for name in set(names.split("\0"))
              if name and ((project / name).is_file() or (project / name).is_symlink())}
     index_path = Path(vcs.git(["rev-parse", "--git-path", "index"], project).strip())
@@ -390,10 +394,27 @@ def _status(project: Path) -> ProjectSnapshot | None:
 def _read_file(path: Path) -> FileSnapshot:
     """Read binary content without newline conversion, preserving symlinks as links."""
     mode = path.lstat().st_mode
-    if stat.S_ISREG(mode) and path.stat().st_size > SNAPSHOT_CONTENT_LIMIT_BYTES:
+    if stat.S_ISREG(mode) and (_is_sensitive(path) or
+                              path.stat().st_size > SNAPSHOT_CONTENT_LIMIT_BYTES):
         return FileSnapshot(None, mode, _file_digest(path))
+    if stat.S_ISLNK(mode) and _is_sensitive(path):
+        return FileSnapshot(None, mode, hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
     content = os.readlink(path) if stat.S_ISLNK(mode) else path.read_bytes()
     return FileSnapshot(content, mode)
+
+
+def _is_sensitive(path: Path) -> bool:
+    """Recognize sensitive names at any depth, including every secrets descendant."""
+    return "secrets" in path.parts or any(
+        fnmatchcase(path.name, pattern) for pattern in SENSITIVE_PATTERNS)
+
+
+def _sensitive_names(project: Path) -> str:
+    """List only matching ignored paths, pruning dependency and Git metadata trees."""
+    # Git applies pathspecs while walking; unrelated ignored file contents are never read.
+    patterns = [f":(glob)**/{pattern}" for pattern in SENSITIVE_PATTERNS]
+    return vcs.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+                    *patterns, *SENSITIVE_EXCLUSIONS], project)
 
 
 def _file_digest(path: Path) -> str:
@@ -461,6 +482,8 @@ def _revert(
     # Children must disappear before an original file replaces their parent directory.
     for name in sorted(changed, key=lambda name: len(Path(name).parts), reverse=True):
         try:
+            if _protect_from_rollback(name, changed):
+                raise OSError("sensitive file left untouched; ask the owner to recover it")
             _revert_one(project / name, before.files.get(name))
         except OSError as error:
             failures.append(f"{name}: {error}")
@@ -471,6 +494,14 @@ def _revert(
             _restore_index(before)
     if failures:
         raise OSError("; ".join(failures))
+
+
+def _protect_from_rollback(name: str, changed: list[str]) -> bool:
+    """Protect sensitive paths and ancestors whose removal would erase a secret."""
+    path = Path(name)
+    return _is_sensitive(path) or any(
+        path in Path(candidate).parents and _is_sensitive(Path(candidate))
+        for candidate in changed)
 
 
 def _restore_head(project: Path, head: str | None) -> None:
