@@ -675,3 +675,49 @@ def test_index_is_restored_through_closed_sibling_replacement(repo, monkeypatch)
     monkeypatch.setattr(aa.os, "replace", record_replace)
     ask(make_job(repo), runner=FakeRunner(writes={"module.py": "agent"}))
     assert "index" in replacements
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "private.key", "cert.pem",
+                                  "secrets/token", ".npmrc", "cert.pfx", "nested/.env"])
+def test_sensitive_ignored_overwrite_fails_without_exposing_or_restoring_content(repo, tmp_path, name):
+    """Sensitive originals are hashed and mutations remain for the owner's decision."""
+    write_files(repo, {".gitignore": "*\n", name: "owner-secret-value"})
+    runner = FakeRunner(writes={name: "agent-secret-value", "module.py": "changed"})
+    result = ask(make_job(repo), runner=runner, raw_dir=tmp_path / "raw")
+    assert result["ok"] is False and name in result["error"]
+    assert "owner-secret-value" not in json.dumps(result)
+    assert "agent-secret-value" not in json.dumps(result)
+    assert "secret-value" not in Path(result["raw_path"]).read_text(encoding="utf-8")
+    assert (repo / name).read_text(encoding="utf-8") == "agent-secret-value"
+    assert (repo / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_unchanged_sensitive_ignored_file_allows_success(repo, monkeypatch):
+    """The guard hashes a secret without retaining its bytes."""
+    write_files(repo, {".gitignore": ".env\n", ".env": "owner-secret-value"})
+    original_read = Path.read_bytes
+    def reject_secret_read(path):
+        """Forbid the content snapshot API for the sensitive fixture."""
+        assert path.name != ".env"
+        return original_read(path)
+    monkeypatch.setattr(Path, "read_bytes", reject_secret_read)
+    result = ask(make_job(repo), runner=FakeRunner())
+    assert result["ok"] is True
+
+
+def test_created_sensitive_ignored_file_is_left_for_the_owner(repo):
+    """A newly created secret fails the run without being deleted."""
+    write_files(repo, {".gitignore": ".env\n"})
+    result = ask(make_job(repo), runner=FakeRunner(writes={".env": "agent-secret"}))
+    assert result["ok"] is False and ".env" in result["error"]
+    assert (repo / ".env").read_text(encoding="utf-8") == "agent-secret"
+
+
+def test_deleted_sensitive_ignored_file_is_left_for_the_owner(repo):
+    """A removed secret fails the run without inventing recovery bytes."""
+    write_files(repo, {".gitignore": ".env\n", ".env": "owner-secret"})
+    runner = FakeRunner()
+    runner.action = lambda project: (project / ".env").unlink()
+    result = ask(make_job(repo), runner=runner)
+    assert result["ok"] is False and ".env" in result["error"]
+    assert not (repo / ".env").exists()
