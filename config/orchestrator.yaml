@@ -171,13 +171,13 @@ model_routes:
 model_picker:
   replace_built_in: true
   options:
-    - {model: fm-codex, label: "Codex", description: "ChatGPT subscription (enable upstream first)", behaves_as: claude-sonnet-5-5}
     - {model: claude-opus-5-5, label: "Opus 5.5", description: "Anthropic"}
     - {model: claude-sonnet-5-5, label: "Sonnet 5.5", description: "Anthropic"}
     - {model: claude-haiku-5-5, label: "Haiku 5.5", description: "Anthropic"}
     - {model: fm-deepseek, label: "DeepSeek", description: "External (model: panel selector)", behaves_as: claude-sonnet-5-5}
     - {model: fm-gemini, label: "Gemini", description: "External (model: panel selector)", behaves_as: claude-sonnet-5-5}
     - {model: fm-kaggle, label: "Kaggle", description: "External, Qwen on Kaggle TPU/GPU (250k context)", behaves_as: claude-sonnet-5-5}
+    - {model: fm-codex, label: "Codex", description: "ChatGPT subscription (enable upstream first)", behaves_as: claude-sonnet-5-5}
     - {model: claude-sonnet-5, label: "Local LLM", description: "llama.cpp on this machine", behaves_as: claude-sonnet-5-5}
 
 # Tool inputs / shell commands matching these globs (or stems) are refused for every external orchestrator

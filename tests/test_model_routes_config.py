@@ -34,7 +34,7 @@ REAL_55_IDS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 
 # Router ON: the picker shows Default plus these rows (3 Anthropic, 4 external) and hides the built-in lineup.
 ANTHROPIC_ROWS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
-EXTERNAL_ROWS = ("fm-deepseek", "fm-gemini", "fm-kaggle", "claude-sonnet-5")
+EXTERNAL_ROWS = ("fm-deepseek", "fm-gemini", "fm-kaggle", "fm-codex", "claude-sonnet-5")
 
 
 def _config() -> dict:
