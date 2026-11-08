@@ -16,8 +16,16 @@
         'agents.batch': 'Bieżąca partia', 'agents.runners': 'Wykonawcy',
         'agents.new': 'Nowe zadanie', 'agents.history': 'Historia',
         'agents.batchTab': 'Partia', 'agents.newTab': 'Nowe', 'agents.title': 'Agenci',
-        'agents.noBatch': 'Bieżąca partia jest nieznana',
-        'agents.batchGap': 'Backend nie przesyła raportu partii ani statusów jej zadań. Ostatnie przebiegi nie określają stanu gałęzi.',
+        'agents.noBatch': 'Brak dostępnego raportu partii',
+        'agents.batchGap': 'Przygotuj plan i uruchom partię, aby zobaczyć zadania.',
+        'agents.mergeQueue': 'Gałęzie do scalenia', 'agents.noMerge': 'Brak gałęzi oczekujących na scalenie',
+        'agents.review': 'Przejrzyj', 'agents.mergeShort': 'Scal…',
+        'agents.started': 'Rozpoczęto: {0}', 'agents.finished': 'Zakończono: {0}',
+        'agents.retryAfter': 'Ponowna próba: {0}', 'agents.files': 'Pliki: {0}',
+        'agents.taskPassed': 'Zaliczone', 'agents.taskFailed': 'Błąd',
+        'agents.taskWaiting': 'Oczekuje', 'agents.taskSkipped': 'Pominięte',
+        'agents.taskRunning': 'W toku', 'agents.taskPending': 'Do uruchomienia',
+        'agents.verdict': 'Werdykt: {0}',
         'agents.master': 'Przebiegi agentów', 'agents.switchHelp': 'Wyłączenie blokuje nowe starty; trwające przebiegi kończą się normalnie.',
         'agents.codex': 'Codex', 'agents.opencode': 'opencode', 'agents.agy': 'Antigravity',
         'agents.unknown': 'Nieznane', 'agents.off': 'Wyłączony', 'agents.ready': 'Włączony',
@@ -48,7 +56,7 @@
         'agents.mergeOpen': 'Scal gałąź…', 'agents.mergeTitle': 'Scalić {0} do main?',
         'agents.merge': 'Scal {0} do main', 'agents.cancel': 'Anuluj',
         'agents.reviewRequired': 'WYMAGA RECENZJI', 'agents.readDiff': 'Przeczytałem diff',
-        'agents.mergeGap': 'Nieznane: zmienione pliki, +/−, sprawdzenie i wymóg recenzji. Sprawdź diff i raport przed scaleniem.',
+        'agents.mergeGap': 'Bilans dodanych i usuniętych wierszy jest nieznany. Sprawdź diff i raport przed scaleniem.',
         'agents.mergeHelp': 'Zaznacz „Przeczytałem diff”, aby odblokować scalanie. Następnie host poprosi o potwierdzenie.',
         'agents.reject': 'Odrzuć…', 'agents.rejectTitle': 'Pozostawić gałąź bez scalenia?',
         'agents.keepBranch': 'Zostaw gałąź', 'agents.rejectHelp': 'Gałąź zostaje. API panelu nie udostępnia zapisu werdyktu odrzucenia.',
@@ -111,7 +119,7 @@
 
     // Provider limits cannot be inferred from local daily-limit configuration.
     function runnerCard(name, runner) {
-        const today = runner.runs_today ?? FK.t('agents.unknown');
+        const today = runner.today ?? FK.t('agents.unknown');
         const data = typeof runner.internal_data === 'boolean'
             ? (runner.internal_data ? 'internal' : 'normal') : FK.t('agents.unknown');
         return `<div class="box rcard"><div class="rhead"><b>${text(name)}</b>
@@ -129,28 +137,112 @@
             ${RUNNERS.map(name => runnerCard(name, (payload.runners || {})[name] || {})).join('')}</div>`;
     }
 
-    // No batch rows exist in agentRuns; recent outcomes must never masquerade as report statuses.
-    function renderBatch() {
-        return `<div class="box empty"><b>${text('noBatch')}</b><p>${text('batchGap')}</p>
-            ${button('sub', text('startPlan'), 'new')}</div><div class="box form">
-            ${input('report', 'report')}${input('branch', 'branch')}<div class="btns">
-            ${button('sheet', text('mergeOpen'), 'merge', !draft.branch || !draft.report)}
-            ${button('sheet', text('reject'), 'reject', !draft.branch)}</div>${renderSheet()}</div>`;
+    // Batch timestamps and retry deadlines are Unix seconds, including across days.
+    function formatTimestamp(timestamp) {
+        if (!Number.isFinite(timestamp) || timestamp <= 0) return FK.t('agents.unknown');
+        return new Date(timestamp * SECONDS_TO_MS).toLocaleString();
     }
 
-    // Unknown review requirements use the conservative diff acknowledgement gate.
-    function renderSheet() {
-        if (!draft.sheet) return '';
-        if (draft.sheet === 'reject') return `<div class="sheet"><h4>${text('rejectTitle')}</h4>
-            <p>${text('rejectHelp')}</p>${button('close', text('keepBranch'))}</div>`;
-        return `<div class="sheet" role="group" aria-label="${text('mergeTitle', draft.branch)}">
-            <h4>${text('mergeTitle', draft.branch)}</h4><p class="mono">${FK.esc(draft.branch)} → main</p>
-            <p class="desc">${text('report')}: ${FK.esc(draft.report)}</p>
-            <div class="banner warn">${FK.ic('shield')}${text('reviewRequired')}</div>
-            <p>${text('mergeGap')}</p>${checkbox('reviewed', text('readDiff'), draft.reviewed)}
-            <p class="fine">${text('mergeHelp')}</p><div class="btns">
-            ${button('merge', text('merge', draft.branch), '', !draft.reviewed)}
+    // Unknown protocol statuses retain their word as well as a neutral icon.
+    function taskStatus(status) {
+        const statuses = {passed: ['ok', 'check', 'taskPassed'],
+            failed: ['err', 'x', 'taskFailed'], waiting: ['warn', 'pause', 'taskWaiting'],
+            skipped: ['mute', 'clock', 'taskSkipped'], running: ['info', 'play', 'taskRunning'],
+            pending: ['mute', 'clock', 'taskPending']};
+        const entry = Object.hasOwn(statuses, status) ? statuses[status] : null;
+        return entry ? FK.pill(entry[0], entry[1], FK.t('agents.' + entry[2]))
+            : FK.pill('mute', 'clock', status || FK.t('agents.unknown'));
+    }
+
+    // Show every report task, even when it produced no branch or changed files.
+    function batchTask(task) {
+        const files = Array.isArray(task.files) ? task.files.join(', ') : null;
+        return `<li class="task"><div><div class="t-head">${taskStatus(task.status)}
+            <b>${valueOrUnknown(task.id)}</b><span class="t-meta">${valueOrUnknown(task.runner)}</span></div>
+            <p class="t-line mono">${valueOrUnknown(task.branch)}</p>
+            <p class="t-line">${text('files', files ?? FK.t('agents.unknown'))}</p>
+            ${task.reason ? `<p class="t-line">${FK.esc(task.reason)}</p>` : ''}
+            ${task.status === 'waiting' ? `<p class="t-line">${text('retryAfter', formatTimestamp(task.retry_after))}</p>` : ''}
+            </div></li>`;
+    }
+
+    // Keep the report header visible even when its task list is empty.
+    function batchReport(batch) {
+        const tasks = Array.isArray(batch.tasks) ? batch.tasks : [];
+        return `<div class="box"><div class="batch-head"><b class="mono">${valueOrUnknown(batch.plan)}</b>
+            <p class="desc">${text('started', formatTimestamp(batch.started_at))} ?
+            ${text('finished', formatTimestamp(batch.finished_at))}</p></div>
+            ${tasks.length ? `<ul class="tasks">${tasks.map(batchTask).join('')}</ul>`
+                : `<p class="empty">${text('empty')}</p>`}</div>`;
+    }
+
+    // Re-read the queue on every action so a disappeared branch cannot be merged.
+    function selectedMerge() {
+        const queue = FK.state.agentRuns?.merge_queue;
+        if (!Array.isArray(queue)) return null;
+        return queue.find(entry => entry.branch === draft.branch && entry.report === draft.report) || null;
+    }
+
+    // Queue metadata belongs to the branch, independently of the last batch's tasks.
+    function mergeDetails(entry) {
+        const counts = entry.counts_by_severity || {};
+        return `<p class="desc">${valueOrUnknown(entry.id)} · ${valueOrUnknown(entry.runner)}</p>
+            <p class="desc">${text('verdict', entry.verdict ?? FK.t('agents.unknown'))}</p>
+            <p class="desc">${text('severity', counts.high ?? '?', counts.medium ?? '?', counts.low ?? '?')}</p>
+            ${entry.review_required ? `<span class="tag rr">${text('reviewRequired')}</span>` : ''}`;
+    }
+
+    // Both entry buttons open the branch-specific review sheet before host confirmation.
+    function mergeRow(entry) {
+        const identity = JSON.stringify([entry.branch, entry.report]);
+        const isSelected = draft.sheet === 'merge' && entry.branch === draft.branch
+            && entry.report === draft.report;
+        return `<li class="task"><div><div class="t-head"><b class="mono">${valueOrUnknown(entry.branch)}</b></div>
+            ${mergeDetails(entry)}</div><div class="t-actions btns">
+            ${button('queue', text('review'), identity, !entry.branch || !entry.report)}
+            ${button('queue', text('mergeShort'), identity, !entry.branch || !entry.report)}</div>
+            ${isSelected ? renderSheet(entry) : ''}</li>`;
+    }
+
+    // An absent batch and an empty merge queue are independent empty states.
+    function renderBatch(payload) {
+        const batch = payload.last_batch;
+        const queue = Array.isArray(payload.merge_queue) ? payload.merge_queue : [];
+        const report = batch ? batchReport(batch)
+            : `<div class="box empty"><b>${text('noBatch')}</b><p>${text('batchGap')}</p>
+                ${button('sub', text('startPlan'), 'new')}</div>`;
+        return `${report}<div class="box"><h4>${text('mergeQueue')}</h4>
+            ${queue.length ? `<ul class="tasks">${queue.map(mergeRow).join('')}</ul>`
+                : `<p class="empty">${text('noMerge')}</p>`}</div>`;
+    }
+
+    // Only an explicit false review flag removes the acknowledgement requirement.
+    function renderReviewGate(entry) {
+        if (entry.review_required === false) return '';
+        return `<div class="banner warn">${FK.ic('shield')}${text('reviewRequired')}</div>
+            ${checkbox('reviewed', text('readDiff'), draft.reviewed)}
+            <p class="fine">${text('mergeHelp')}</p>`;
+    }
+
+    // The sheet uses the selected queue entry, never manually entered branch metadata.
+    function renderSheet(entry) {
+        const isLocked = entry.review_required !== false && !draft.reviewed;
+        return `<div class="sheet" role="group" aria-label="${text('mergeTitle', entry.branch)}">
+            <h4>${text('mergeTitle', entry.branch)}</h4><p class="mono">${FK.esc(entry.branch)} → main</p>
+            <p class="desc">${text('report')}: ${FK.esc(entry.report)}</p>
+            ${mergeDetails(entry)}<p>${text('mergeGap')}</p>${renderReviewGate(entry)}<div class="btns">
+            ${button('merge', text('merge', entry.branch), '', isLocked)}
             ${button('close', text('cancel'))}</div></div>`;
+    }
+
+    // Encoded identities avoid depending on queue ordering between polling updates.
+    function openMerge(identity) {
+        const [branch, report] = JSON.parse(identity);
+        draft.branch = branch;
+        draft.report = report;
+        draft.reviewed = false;
+        draft.sheet = selectedMerge() ? 'merge' : '';
+        FK.render();
     }
 
     // Options have stable protocol values while their visible labels are translated.
@@ -266,7 +358,7 @@
         return `<div class="subs span2"><div class="subnav span2"><div class="pseg" role="group" aria-label="${text('title')}">
             ${tabs.map(([name, label]) => `<button data-act="agents.sub" data-arg="${name}" aria-pressed="${current === name}">${text(label)}</button>`).join('')}
             </div></div>${payload.error ? `<p role="alert">${FK.esc(payload.error)}</p>` : ''}
-            ${section('batch', renderBatch(), current)}${section('runners', renderRunners(payload), current)}
+            ${section('batch', renderBatch(payload), current)}${section('runners', renderRunners(payload), current)}
             ${section('new', renderNew(), current)}${section('history', renderHistory(payload), current)}</div>`;
     }
 
@@ -294,8 +386,10 @@
 
     // The host remains responsible for its mandatory merge confirmation modal.
     function merge() {
-        if (!draft.reviewed || !draft.branch.trim() || !draft.report.trim()) return;
-        FK.post({type: 'merge', branch: draft.branch, report: draft.report});
+        const entry = selectedMerge();
+        if (!entry || (entry.review_required !== false && !draft.reviewed)) return;
+        if (!entry.branch || !entry.report) return;
+        FK.post({type: 'merge', branch: entry.branch, report: entry.report});
         draft.sheet = '';
         draft.reviewed = false;
         FK.render();
@@ -308,7 +402,7 @@
         'agents.kind': kind => { draft.kind = kind; FK.render(); },
         'agents.toggle': (name, element) => FK.post({type: 'config', action: 'agentRunSet', name, enabled: element.checked}),
         'agents.retry': name => FK.post({type: 'config', action: 'agentRunResume', name}),
-        'agents.sheet': kind => { draft.sheet = kind; draft.reviewed = false; FK.render(); },
+        'agents.queue': openMerge,
         'agents.close': () => { draft.sheet = ''; draft.reviewed = false; FK.render(); },
         'agents.start': kind => start(kind),
         'agents.resume': () => start('batch', true),
