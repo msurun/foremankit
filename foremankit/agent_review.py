@@ -9,12 +9,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agent_ask, agent_quota, agent_review_log, agent_switch
+from . import agent_ask, agent_quota, agent_review_log, agent_switch, lead
 from .agent_git import AgentGitError, git, resolve_commit
 from .agent_runner import Runner, RunnerError, make_runner
 from .config import load_config
 from .state import StateStore
-from .vendors import pick_reviewer, runner_vendor
+from .vendors import different_vendor, lead_vendor, pick_reviewer, runner_vendor
 
 DEFAULT_ORDER = ("codex", "agy", "opencode")
 MAX_DIFF_CHARS = 60000  # Character limit, before sending any source to a model.
@@ -199,11 +199,31 @@ def _apply_answer(result: dict, answer: dict) -> None:
                                    for item in result["findings"]) for severity in SEVERITIES}
 
 
-def _execute(job: ReviewJob, entry: dict, config: dict, runners: dict) -> dict:
-    """Resolve and run a review, returning a stable result for every refusal."""
+def _review_record(entry: dict, config: dict) -> dict:
+    """Initialize review evidence before any operation that could refuse the review."""
     result = {"branch": entry.get("branch", ""), "author_runner": entry.get("runner", ""),
               "reviewer": "", "reviewer_vendor": "", "status": "failed", "findings": [],
               "counts_by_severity": dict.fromkeys(SEVERITIES, 0), "seconds": 0.0, "usage": {}}
+    selection = lead.get_lead()
+    if selection in lead.CLI_VENDORS:
+        result.update(lead_vendor=lead_vendor(selection, config), independent=False)
+    return result
+
+
+def _record_reviewer(result: dict, entry: dict, runner: Runner) -> None:
+    """Record vendor independence separately from review execution and findings."""
+    vendor = runner_vendor(runner.name, runner.model)
+    result.update(reviewer=runner.name, reviewer_vendor=vendor)
+    if "lead_vendor" in result:
+        author_vendor = runner_vendor(entry["runner"], entry.get("model", ""))
+        # A third runner name proves nothing if its vendor also authored or led the work.
+        result["independent"] = (different_vendor(author_vendor, vendor)
+                                 and different_vendor(result["lead_vendor"], vendor))
+
+
+def _execute(job: ReviewJob, entry: dict, config: dict, runners: dict) -> dict:
+    """Resolve and run a review, returning a stable result for every refusal."""
+    result = _review_record(entry, config)
     try:
         settings = config.get("routing", {}).get("agent_run", {}).get("review", {})
         snapshot = read_diff(job.project, entry, settings)
@@ -214,7 +234,7 @@ def _execute(job: ReviewJob, entry: dict, config: dict, runners: dict) -> dict:
                           "is available")
             return result
         runner = runners[reviewer]
-        result.update(reviewer=reviewer, reviewer_vendor=runner_vendor(reviewer, runner.model))
+        _record_reviewer(result, entry, runner)
         _apply_answer(result, _ask_branch(job, snapshot, entry, runner))
     except (ValueError, KeyError, OSError, AgentGitError, RunnerError) as error:
         result.update(status="failed", reason=str(error))
