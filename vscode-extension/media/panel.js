@@ -7,7 +7,8 @@
   const TAB_ICONS = ['home', 'bot', 'nodes', 'chart', 'gear'];
   const RUNNER_NAMES = { agy: 'Antigravity', codex: 'Codex', opencode: 'opencode' };
   const MESSAGE_TYPES = ['status', 'workers', 'live', 'delegations', 'agentRuns',
-    'gpu', 'firewall', 'models'];
+    'gpu', 'firewall', 'models', 'project'];
+  const PENDING_BRANCH_STATES = ['passed', 'review_required', 'awaiting_review', 'awaiting_merge'];
   const TOAST_DURATION_MS = 5000;
   const MIB_PER_GIB = 1024;
   const PERCENT_MAX = 100;
@@ -25,12 +26,17 @@
     'state.attention': 'Sprawy wymagające uwagi: {0}',
     'vitals.label': 'Stan stały: GPU i limity wykonawców', 'vitals.gpu': 'GPU',
     'vitals.gpuLabel': 'Lokalny GPU', 'vitals.gpuLoad': 'Obciążenie GPU',
-    'vitals.vram': 'VRAM {0}/{1} GiB', 'vitals.today': 'dziś {0}',
+    'vitals.memoryReading': 'VRAM {0}/{1} GB',
+    'vitals.gpuUnavailable': 'serwer lokalny wyłączony / brak GPU',
+    'state.serverUp': 'Serwer działa', 'state.serverDown': 'Serwer nie działa',
+    'state.serverStarting': 'Serwer się uruchamia', 'state.direct': 'Tryb bezpośredni',
+    'state.delegationOn': 'Delegacja włączona', 'state.delegationOff': 'Delegacja wyłączona',
+    'vitals.today': 'dziś {0}',
     'vitals.unknownLimit': 'limit nieznany', 'vitals.pause': 'pauza do {0}',
     'vitals.pauseSeconds': 'pauza: {0} s',
   }, window.FK_STRINGS || {});
   const plurals = Object.assign({}, window.FK_PLURALS || {});
-  const state = { status: null, workers: null, live: null, delegations: null,
+  const state = { project: null, status: null, workers: null, live: null, delegations: null,
     agentRuns: null, gpu: null, firewall: null, models: null, pair: {}, busy: false,
     ui: { tab: TAB_NAMES.includes(saved.ui?.tab) ? saved.ui.tab : 'overview',
       sub: saved.ui?.sub || 'batch', open: {} } };
@@ -112,35 +118,61 @@
     vscode.setState({ ...vscode.getState(), ui: { tab: state.ui.tab, sub: state.ui.sub } });
   }
 
-  // Count only facts exposed by current payloads; merge reports are not supplied.
-  function attentionCount() {
-    const pauses = Object.values(state.agentRuns?.runners || {})
+  // Recent successful runs do not prove that their branches still await a decision.
+  function agentAttentionCount(agentRuns) {
+    const pauses = Object.values(agentRuns?.runners || {})
       .filter(runner => runner.paused_for_s > 0).length;
-    return pauses + Number(state.status?.router?.up === false && !state.status?.direct_mode);
+    const branches = Array.isArray(agentRuns?.branches) ? agentRuns.branches : [];
+    return pauses + branches.filter(branch => PENDING_BRANCH_STATES.includes(branch.status)).length;
   }
 
-  // Describe router health without claiming that every subsystem is healthy.
+  // Only an explicitly down router is an error; absent telemetry is unknown.
+  function attentionCount() {
+    return agentAttentionCount(state.agentRuns)
+      + Number(state.status?.router?.up === false && !state.status?.direct_mode);
+  }
+
+  // Describe available subsystems without implying that all of them are healthy.
+  function subsystemPill(status) {
+    if (status?.server?.starting) return pill('info', 'refresh', t('state.serverStarting'));
+    const isUp = status?.orchestrator?.up ?? status?.server?.up;
+    if (typeof isUp === 'boolean') {
+      return pill(isUp ? 'ok' : '', isUp ? 'check' : 'x',
+        t(isUp ? 'state.serverUp' : 'state.serverDown'));
+    }
+    const switches = Object.values(status?.delegation || {});
+    if (switches.some(value => typeof value === 'boolean')) {
+      const isEnabled = switches.includes(true);
+      return pill(isEnabled ? 'ok' : '', 'dot',
+        t(isEnabled ? 'state.delegationOn' : 'state.delegationOff'));
+    }
+    return pill('', 'dot', t('state.unknown'));
+  }
+
+  // Router failures take priority over pauses and the remaining subsystem readings.
   function statusPill() {
     if (state.busy) return pill('info', 'refresh', t('state.busy'));
-    if (!state.status?.router) return pill('', 'dot', t('state.unknown'));
-    if (!state.status.router.up && !state.status.direct_mode) {
+    const status = state.status;
+    if (status?.router?.up === false && !status.direct_mode) {
       return pill('err', 'x', t('state.routerDown'));
     }
     if (attentionCount()) return pill('warn', 'pause', t('state.attention', attentionCount()));
-    return state.status.router.up ? pill('ok', 'check', t('state.ready'))
-      : pill('', 'dot', t('state.unknown'));
+    if (status?.direct_mode) return pill('info', 'dot', t('state.direct'));
+    if (status?.router?.up === true) return pill('ok', 'check', t('state.ready'));
+    return subsystemPill(status);
   }
 
-  // The host has no project field, so the header deliberately shows an unknown name.
+  // Project identity comes from the host workspace rather than backend configuration.
   function header() {
-    return `<div class="app-head"><span class="title">${ic('helmet')}${esc(t('common.title'))}</span><span class="proj">${esc(t('common.projectUnknown'))}</span>${statusPill()}<span class="ago"><button class="iconbtn" data-act="refresh" aria-label="${esc(t('common.refresh'))}">${ic('refresh')}</button></span></div>`;
+    const projectName = state.project?.name || t('common.projectUnknown');
+    return `<div class="app-head"><span class="title">${ic('helmet')}${esc(t('common.title'))}</span><span class="proj">${esc(projectName)}</span>${statusPill()}<span class="ago"><button class="iconbtn" data-act="refresh" aria-label="${esc(t('common.refresh'))}">${ic('refresh')}</button></span></div>`;
   }
 
   // Each tab has a stable ID for focus restoration and the ARIA panel relationship.
   function tabButton(name, index) {
     const selected = state.ui.tab === name;
     const count = name === 'overview' ? attentionCount() : name === 'agents'
-      ? Object.values(state.agentRuns?.runners || {}).filter(runner => runner.paused_for_s > 0).length : 0;
+      ? agentAttentionCount(state.agentRuns) : 0;
     const badge = count ? `<span class="cnt" aria-label="${esc(t('state.attention', count))}">${count}</span>` : '';
     return `<button class="tab" role="tab" id="tab-${name}" aria-selected="${selected}" aria-controls="panel" tabindex="${selected ? 0 : -1}" data-act="go" data-arg="${name}">${ic(TAB_ICONS[index])}<span class="l">${esc(t('tabs.' + name))}</span>${badge}</button>`;
   }
@@ -153,9 +185,12 @@
   // GPU memory arrives in MiB from nvidia-smi, not decimal gigabytes.
   function gpuVitals() {
     const gpu = state.gpu;
+    if (!gpu) {
+      return `<span class="vg" role="group" aria-label="${esc(t('vitals.gpuLabel'))}"><span>${esc(t('vitals.gpu'))}</span><span class="desc">${esc(t('vitals.gpuUnavailable'))}</span></span>`;
+    }
     const load = Number.isFinite(gpu?.util) ? `${gpu.util}%` : t('common.unknown');
     const memory = Number.isFinite(gpu?.used) && Number.isFinite(gpu?.total)
-      ? t('vitals.vram', (gpu.used / MIB_PER_GIB).toLocaleString('pl', { maximumFractionDigits: 1 }),
+      ? t('vitals.memoryReading', (gpu.used / MIB_PER_GIB).toLocaleString('pl', { maximumFractionDigits: 1 }),
         (gpu.total / MIB_PER_GIB).toLocaleString('pl', { maximumFractionDigits: 1 }))
       : t('common.unknown');
     return `<span class="vg" role="group" aria-label="${esc(t('vitals.gpuLabel'))}"><span>${esc(t('vitals.gpu'))}</span>${meter(gpu?.util, { label: t('vitals.gpuLoad') })}<b class="num">${esc(load)}</b><span class="num">${esc(memory)}</span></span>`;
