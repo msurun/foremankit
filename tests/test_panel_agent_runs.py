@@ -290,3 +290,47 @@ def test_resume_preserves_updates_committed_before_the_quota_transaction(tmp_pat
     monkeypatch.setattr(quota, "update_state", update_after_competing_writer)
     panel_agent_runs.resume_runner("agy", NOW)
     assert quota.load_state(path)["agy"] == {"runs": 2, "strikes": 3, "paused_until": 0}
+
+
+def test_today_matches_the_gui_counter_for_the_current_utc_day():
+    """Both counter names expose today's quota starts while stale days show zero."""
+    quota = {"codex": {"day": utc_day(NOW), "runs": 7},
+             "agy": {"day": "yesterday", "runs": 9}}
+    runners = build_status(make_inputs(quota_state=quota))["runners"]
+    assert runners["codex"]["today"] == runners["codex"]["runs_today"] == 7
+    assert runners["agy"]["today"] == runners["agy"]["runs_today"] == 0
+
+
+def test_missing_batch_has_no_merge_candidates(tmp_path):
+    """A fresh state folder has an explicit unknown batch and an empty queue."""
+    assert panel_agent_runs._load_batch_status(tmp_path, []) == (None, [])
+
+
+def test_queue_combines_recent_reports_and_attaches_reviews(tmp_path, monkeypatch):
+    """Newer reports win duplicates and owner/model reviews stay independent."""
+    from foremankit.agent_quota import save_state
+
+    task = {"id": "task", "run_id": "run", "status": "passed", "branch": "pending",
+            "runner": "codex", "review_required": True}
+    save_state(tmp_path / "last-batch.json", {"tasks": [task]})
+    save_state(tmp_path / "batch-old.json", {"tasks": [task, {**task, "branch": "older"}]})
+    monkeypatch.setattr(panel_agent_runs, "_is_pending_branch", lambda project, branch: True)
+    rows = [{"event": "agent_run_review", "id": "run", "verdict": "rejected"},
+            {"event": "agent_run_model_review", "branch": "pending",
+             "counts_by_severity": {"high": 2}}]
+    latest, queue = panel_agent_runs._load_batch_status(tmp_path, rows)
+    assert latest["tasks"] == [task]
+    assert [entry["branch"] for entry in queue] == ["pending", "older"]
+    assert queue[0]["verdict"] == "rejected" and queue[0]["review_required"]
+    assert queue[0]["counts_by_severity"] == {"high": 2, "medium": 0, "low": 0}
+    assert queue[0]["report"] == str(tmp_path / "last-batch.json")
+
+
+def test_git_excludes_branches_already_merged(tmp_path, monkeypatch):
+    """Git's no-merged listing excludes merged and missing branches."""
+    from subprocess import CompletedProcess
+
+    monkeypatch.setattr(panel_agent_runs.subprocess, "run",
+                        lambda *args, **kwargs: CompletedProcess(args, 0, "pending\n", ""))
+    assert panel_agent_runs._is_pending_branch(tmp_path, "pending")
+    assert not panel_agent_runs._is_pending_branch(tmp_path, "merged")

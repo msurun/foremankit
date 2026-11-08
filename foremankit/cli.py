@@ -374,9 +374,12 @@ def cmd_agent_run_batch(router: Router, args: argparse.Namespace) -> int:
 
 def _run_plan(plan: Path, project: Path, done: dict | None = None) -> dict[str, Any]:
     """Load the plan and run it; PlanError propagates to the caller."""
+    from dataclasses import replace
+
     from foremankit.agent_batch import run_batch
     from foremankit.agent_plan import load_plan
-    return run_batch(load_plan(plan), _batch_context(plan, project, done))
+    context = replace(_batch_context(plan, project, done), plan_path=str(plan.resolve()))
+    return run_batch(load_plan(plan), context)
 
 
 def _batch_context(plan: Path, project: Path, done: dict | None = None) -> Any:

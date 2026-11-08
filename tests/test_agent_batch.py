@@ -771,3 +771,35 @@ def test_runner_usage_limit_replies_pause_the_runner(tmp_path: Path, reply: str)
     entry = run_batch([task], context)["tasks"][0]
     assert entry["status"] == "waiting"
     assert json.loads(context.state_path.read_text())["codex"]["paused_until"] > time.time()
+
+
+def test_batch_always_publishes_the_fixed_report(tmp_path):
+    """Even an empty batch publishes plan identity and Unix start/finish seconds."""
+    from dataclasses import replace
+
+    context = replace(_make_context(tmp_path, lambda job: {}),
+                      plan_path=str(tmp_path / "plan.yaml"), clock=lambda: 1000.0)
+    report = run_batch([], context)
+    assert json.loads((tmp_path / "last-batch.json").read_text()) == report
+    assert report["plan"] == context.plan_path
+    assert report["started_at"] == report["finished_at"] == 1000.0
+
+
+def test_fixed_report_uses_unique_temporary_files_and_atomic_replace(tmp_path, monkeypatch):
+    """Publication uses an owned temporary file and leaves no partial JSON behind."""
+    from foremankit import agent_quota
+    from foremankit.agent_batch import save_batch_report
+
+    replacements = []
+    original_replace = agent_quota.os.replace
+
+    def record_replace(source, target):
+        """Observe atomic publication while still writing the real report."""
+        replacements.append((Path(source), Path(target)))
+        original_replace(source, target)
+
+    monkeypatch.setattr(agent_quota.os, "replace", record_replace)
+    save_batch_report(tmp_path / "quota.json", {"tasks": []})
+    assert replacements[-1][1] == tmp_path / "last-batch.json"
+    assert replacements[-1][0] != replacements[-1][1]
+    assert not replacements[-1][0].exists()
