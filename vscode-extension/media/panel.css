@@ -326,8 +326,7 @@ body {
 }
 
 .banner {
-  display:grid;
-  grid-template-columns:18px minmax(0,1fr);
+  display:block;
   gap:4px 8px;
   padding:9px 10px;
   border-radius:4px;
@@ -906,8 +905,10 @@ legend {
   overflow-wrap:anywhere
 }
 
-.lead-settings>.banner {
-  display:block
+/* A banner is a two-column grid only when it starts with an icon; plain text banners flow normally. */
+.banner:has(>.ic:first-child) {
+  display:grid;
+  grid-template-columns:18px minmax(0,1fr)
 }
 
 .fine {
