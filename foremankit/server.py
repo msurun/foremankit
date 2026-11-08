@@ -1,6 +1,9 @@
-"""MCP stdio server exposing exactly two tools (short descriptions: they cost context in every session)."""
+"""Expose delegation and router status over MCP stdio.
+Keep tool descriptions short because they cost context in every session.
+"""
 from __future__ import annotations
 
+import os
 import traceback
 from collections.abc import Callable
 from datetime import datetime
@@ -14,10 +17,12 @@ try:  # mcp 1.x
 except ImportError:  # mcp 2.x renamed FastMCP -> MCPServer (same decorator API)
     from mcp.server.mcpserver import MCPServer as _Server
 
+from . import lead
 from .config import state_dir
 from .formatting import format_result, format_status
 from .records import DEFAULT_MAX_OUTPUT_TOKENS
 from .router import Router
+from .upstream import allowed
 
 mcp = _Server("foremankit")
 # Plain text only: structured output would duplicate the result in Claude's context.
@@ -61,6 +66,17 @@ async def _run_guarded(tool_name: str, work: Callable[[], str]) -> str:
         return f"ERROR in {tool_name}: {type(error).__name__}: {error} (traceback: {log_path})"
 
 
+def _lead_refusal(vendor: str, sensitivity: str) -> str:
+    """Explain requests above a CLI lead's ceiling; other leads impose no extra limit."""
+    if vendor not in lead.CLI_VENDORS:
+        return ""
+    limit = lead.ceiling(vendor)
+    if allowed(limit, sensitivity):
+        return ""
+    return (f"Refused: lead {vendor!r} allows sensitivity up to {limit!r}, "
+            f"but the request is {sensitivity!r}. Choose an eligible lead before retrying.")
+
+
 # The 14 parameters mirror the MCP tool schema, so the 4-parameter limit does not apply here.
 @mcp.tool(**TOOL)
 # codecheck: allow too-many-parameters (every option is a field of the MCP tool schema that clients fill in)
@@ -80,6 +96,9 @@ async def delegate(task: str, kind: str, sensitivity: str = "normal", context_fi
     A cut-off answer is continued automatically (up to calls.max_continuations rounds). If the result says INCOMPLETE, send the
     SAME task, kind, sensitivity, system_hint and context_files again with continue_from=<id of that result> to finish it on the
     same model; max_continuations raises the rounds for one call (capped by routing.yaml)."""
+    refusal = _lead_refusal(os.environ.get(lead.LEAD_ENV, ""), sensitivity)
+    if refusal:
+        return refusal
     fn = partial(router().delegate, task, kind, sensitivity, context_files=context_files or [],
                  system_hint=system_hint, max_output_tokens=max_output_tokens, escalate=escalate,
                  allow_cost=allow_cost, verify=verify, verify_target=verify_target, verify_cwd=verify_cwd, review=review,
