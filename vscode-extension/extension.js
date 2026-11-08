@@ -10,6 +10,10 @@ const path = require('path');
 const ROOT = path.resolve(fs.realpathSync(__dirname), '..');
 const PYTHON = process.platform === 'win32'
   ? path.join(ROOT, '.venv', 'Scripts', 'python.exe') : path.join(ROOT, '.venv', 'bin', 'python');
+const OUTPUT_CHANNEL = vscode.window.createOutputChannel('ForemanKit');
+const SECRET_LOG_FIELD = /key|token|secret|password|authorization|cookie|^env$/i;
+const SECRET_TEXT = /((?:[\w-]*(?:key|token|secret|password)[\w-]*|authorization)\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi;
+const MESSAGE_LOG_FIELDS = ['type', 'action', 'model', 'vendor'];
 const POLL_MS = 4000;
 const QUICK_STATUS_DELAYS_MS = [3000, 20000]; // Catch startup and delayed server failure, in milliseconds.
 const QUICK_MESSAGE_DURATION_MS = 6000;
@@ -95,11 +99,48 @@ function workspaceDir() {
   return folders && folders.length ? folders[0].uri.fsPath : '';
 }
 
+/** Redact credential fields before any structured diagnostic reaches the output channel. */
+function redactDiagnostic(value, field = '') {
+  if (SECRET_LOG_FIELD.test(field)) return '[redacted]';
+  if (typeof value === 'string') return value.replace(SECRET_TEXT, '$1[redacted]');
+  if (Array.isArray(value)) return value.map((entry) => redactDiagnostic(entry));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([name, entry]) =>
+      [name, redactDiagnostic(entry, name)]));
+  }
+  return value;
+}
+
+/** Write structured diagnostics with timestamps without serializing request payloads. */
+function logDiagnostic(details) {
+  OUTPUT_CHANNEL.appendLine(`${new Date().toISOString()} ${JSON.stringify(redactDiagnostic(details))}`);
+}
+
+/** Select only routing metadata; credentials and arbitrary nested objects stay out of logs. */
+function logWebviewMessage(message) {
+  const details = { event: 'webview' };
+  for (const field of MESSAGE_LOG_FIELDS) {
+    if (typeof message?.[field] === 'string') details[field] = message[field];
+  }
+  logDiagnostic(details);
+}
+
+/** Decode the backend response while preserving the existing error messages. */
+function backendAnswer(error, stdout, stderr) {
+  if (error) return { error: (stderr || error.message).trim().split('\n').pop() };
+  try { return JSON.parse(stdout); }
+  catch (error) { return { error: 'bad answer: ' + stdout.slice(0, 120) }; }
+}
+
 function backend(args) {
+  const startedAt = Date.now();
   return new Promise((resolve) => {
     cp.execFile(PYTHON, ['-m', 'foremankit.panel', ...args], { cwd: ROOT, timeout: 60000 }, (error, stdout, stderr) => {
-      if (error) { resolve({ error: (stderr || error.message).trim().split('\n').pop() }); return; }
-      try { resolve(JSON.parse(stdout)); } catch (e) { resolve({ error: 'bad answer: ' + stdout.slice(0, 120) }); }
+      const answer = backendAnswer(error, stdout, stderr);
+      logDiagnostic({ event: 'backend', command: args[0],
+        result: error || answer?.error || answer?.ok === false ? 'error' : 'ok',
+        duration_ms: Date.now() - startedAt });
+      resolve(answer);
     });
   });
 }
@@ -246,7 +287,7 @@ class Panel {
     this.view = null; this.timer = null;
     this.leadQueue = Promise.resolve();
     this.leadSequence = 0;
-    this.outputChannel = vscode.window.createOutputChannel('ForemanKit');
+    this.outputChannel = OUTPUT_CHANNEL;
     this.statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
     this.statusItem.command = 'foremankit.panel.focus';
     this.statusItem.tooltip = 'ForemanKit';
@@ -326,9 +367,7 @@ class Panel {
 
   /** Record the backend outcome and persisted selection in chronological order. */
   logLead(message, result, status) {
-    this.outputChannel.appendLine(`${new Date().toISOString()} ${JSON.stringify({
-      action: message.action, vendor: message.vendor || null, result, status,
-    })}`);
+    logDiagnostic({ action: message.action, vendor: message.vendor || null, result, status });
   }
 
   /** Apply an explicit action and report its resulting persisted selection. */
@@ -358,6 +397,7 @@ class Panel {
   }
 
   async handle(message) {
+    logWebviewMessage(message);
     if (message.type === 'refresh') { this.pushProject(); await this.pushLead(); await this.pushStatus(); await this.pushModels(); await this.pushWorkers(); await this.pushDelegations(); await this.pushAgentRuns(); return; }
     if (message.type === 'lead') { await this.handleLead(message); return; }
     if (message.type === 'config') { await this.runConfig(message); return; }
@@ -400,6 +440,8 @@ class Panel {
 
   async quickAnswer(args) {
     const answer = await backend(args);
+    logDiagnostic({ event: 'quick', command: args[0],
+      message: answer.message, error: answer.error });
     setTimeout(() => this.pushStatus(), 1500);
     return answer;
   }
