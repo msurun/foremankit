@@ -107,6 +107,38 @@ function terminal() {
   return existing || vscode.window.createTerminal({ name: 'ForemanKit', cwd: ROOT });
 }
 
+/** Translate an explicit lead action into the backend's argument order. */
+function leadArguments(message) {
+  const actions = {
+    set: ['lead-set', message.vendor],
+    launch: ['lead-launch', message.vendor, '--cwd', workspaceDir()],
+    rules: ['lead-rules', message.mode, message.vendor],
+  };
+  if (!Object.hasOwn(actions, message.action)) {
+    throw new TypeError('Choose the lead action set, launch or rules.');
+  }
+  return actions[message.action];
+}
+
+/** Run an approved launch plan visibly, with its environment isolated to a new terminal. */
+function launchLead(plan) {
+  if (plan.ok !== true) return;
+  if (!Array.isArray(plan.command) || !plan.command.length || plan.command.some((argument) =>
+    typeof argument !== 'string' || /[\x00-\x1f\x7f]/.test(argument))) {
+    throw new TypeError('Request a lead launch plan with a nonempty command and no control characters.');
+  }
+  // A known shell makes quoting independent of the user's configured terminal profile.
+  const isWindows = process.platform === 'win32';
+  const leadTerminal = vscode.window.createTerminal({
+    name: 'ForemanKit', cwd: plan.cwd, env: plan.env,
+    shellPath: isWindows ? 'powershell.exe' : '/bin/sh',
+    shellArgs: isWindows ? ['-NoProfile'] : [],
+  });
+  const command = plan.command.map(quoteArgument).join(' ');
+  leadTerminal.show();
+  leadTerminal.sendText((isWindows ? '& ' : '') + command);
+}
+
 const MEDIA_DIRECTORY = vscode.Uri.file(path.join(__dirname, 'media'));
 const PANEL_SCRIPTS = ['strings.pl.js', 'panel.js', 'screen-overview.js', 'screen-agents.js',
   'screen-nodes.js', 'screen-limits.js', 'screen-settings.js'];
@@ -233,6 +265,7 @@ class Panel {
       ? html() : mediaHtml(view.webview);
     view.webview.onDidReceiveMessage((message) => this.handle(message));
     this.pushProject();
+    this.pushLead();
     this.timer = setInterval(() => this.pushStatus(), POLL_MS);
     this.workersTimer = setInterval(() => this.pushWorkers(), WORKERS_POLL_MS);
     this.liveTimer = setInterval(() => this.pushLive(), LIVE_POLL_MS);
@@ -272,8 +305,29 @@ class Panel {
   async pushWorkers() { if (this.view && this.view.visible) this.post({ type: 'workers', data: await backend(['workers']) }); }
   async pushModels() { this.post({ type: 'models', data: await backend(['models']) }); }
 
+  /** Publish the persisted lead selection without starting a session. */
+  async pushLead() {
+    this.post({ type: 'lead', data: await backend(['lead-status']) });
+  }
+
+  /** Apply only explicit lead actions and report refused launches to the webview. */
+  async handleLead(message) {
+    try {
+      const result = await backend(leadArguments(message));
+      if (message.action === 'launch' && result.ok === true) launchLead(result);
+      const status = await backend(['lead-status']);
+      const data = message.action === 'launch' && result.ok !== true
+        ? { ...status, launch: { ok: false, reason: result.reason || result.error } } : status;
+      this.post({ type: 'lead', data });
+      if (result.error) vscode.window.showErrorMessage('ForemanKit: ' + result.error);
+    } catch (error) {
+      vscode.window.showErrorMessage('ForemanKit: ' + error.message);
+    }
+  }
+
   async handle(message) {
-    if (message.type === 'refresh') { this.pushProject(); await this.pushStatus(); await this.pushModels(); await this.pushWorkers(); await this.pushDelegations(); await this.pushAgentRuns(); return; }
+    if (message.type === 'refresh') { this.pushProject(); await this.pushLead(); await this.pushStatus(); await this.pushModels(); await this.pushWorkers(); await this.pushDelegations(); await this.pushAgentRuns(); return; }
+    if (message.type === 'lead') { await this.handleLead(message); return; }
     if (message.type === 'config') { await this.runConfig(message); return; }
     if (message.type === 'preset') { await this.runPreset(message.name); return; }
     if (message.type === 'pair') { await this.runPair(message); return; }
