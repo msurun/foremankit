@@ -8,7 +8,6 @@
   const RUNNER_NAMES = { agy: 'Antigravity', codex: 'Codex', opencode: 'opencode' };
   const MESSAGE_TYPES = ['status', 'workers', 'live', 'delegations', 'agentRuns',
     'gpu', 'firewall', 'models', 'project'];
-  const PENDING_BRANCH_STATES = ['passed', 'review_required', 'awaiting_review', 'awaiting_merge'];
   const TOAST_DURATION_MS = 5000;
   const MIB_PER_GIB = 1024;
   const PERCENT_MAX = 100;
@@ -118,12 +117,12 @@
     vscode.setState({ ...vscode.getState(), ui: { tab: state.ui.tab, sub: state.ui.sub } });
   }
 
-  // Recent successful runs do not prove that their branches still await a decision.
+  // The backend queue contains branches still awaiting merge, regardless of review status.
   function agentAttentionCount(agentRuns) {
     const pauses = Object.values(agentRuns?.runners || {})
       .filter(runner => runner.paused_for_s > 0).length;
-    const branches = Array.isArray(agentRuns?.branches) ? agentRuns.branches : [];
-    return pauses + branches.filter(branch => PENDING_BRANCH_STATES.includes(branch.status)).length;
+    const mergeQueue = Array.isArray(agentRuns?.merge_queue) ? agentRuns.merge_queue : [];
+    return pauses + mergeQueue.length;
   }
 
   // Only an explicitly down router is an error; absent telemetry is unknown.
@@ -211,7 +210,7 @@
   function runnerVitals(name) {
     const runner = state.agentRuns?.runners?.[name];
     const label = runner?.label || RUNNER_NAMES[name];
-    const today = t('vitals.today', runner?.runs_today ?? t('common.unknown'));
+    const today = t('vitals.today', runner?.today ?? runner?.runs_today ?? t('common.unknown'));
     const detail = [today, t('vitals.unknownLimit'), runnerPause(runner)].filter(Boolean).join(' · ');
     return `<button data-act="go" data-arg="limits" aria-label="${esc(label + ': ' + detail)}">${esc(label)} <em>${esc(detail)}</em></button>`;
   }
