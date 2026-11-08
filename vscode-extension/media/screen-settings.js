@@ -173,7 +173,7 @@
       `<p role="alert">${text('lead.refused', lead.launch.reason || FK.t('settings.lead.unknown'))}</p>` : '';
     return `<fieldset class="lead-settings"><legend>${text('lead.title')}</legend>${options}
       <p class="desc">${text('lead.repo', lead.repo_sensitivity || FK.t('settings.lead.unknown'))}</p>
-      <p class="banner warn">${text('lead.warning')}</p>
+      ${lead.repo_sensitivity && lead.repo_sensitivity !== 'private' ? '' : `<p class="banner warn">${text('lead.warning')}</p>`}
       ${leadControls(lead, state.busy)}${refusal}</fieldset>`;
   }
 
