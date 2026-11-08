@@ -4,7 +4,7 @@ All processes, clocks and GPU queries are simulated so no model or GPU is needed
 """
 import json
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import DEVNULL, CompletedProcess
 from unittest.mock import Mock
 
 import pytest
@@ -27,6 +27,22 @@ def test_a_living_server_keeps_the_loading_message(startup: Path) -> None:
     """A process surviving the entire grace period is still allowed to load."""
     assert "loading takes about a minute" in panel.start_server("model.gguf")
     assert panel.time.sleep.call_count == panel.SERVER_START_GRACE_S - 1
+
+
+def test_a_detached_server_does_not_inherit_host_pipes(startup: Path) -> None:
+    """The host can finish reading its pipes while the hidden server keeps running."""
+    panel.start_server("model.gguf")
+    launch_options = panel.subprocess.run.call_args.kwargs
+    assert launch_options["stdin"] == DEVNULL
+    assert launch_options["stdout"] == DEVNULL
+    assert launch_options["stderr"] == DEVNULL
+
+
+def test_startup_polling_is_bounded_to_twelve_seconds(startup: Path) -> None:
+    """A surviving process returns promptly without waiting for model loading."""
+    panel.start_server("model.gguf")
+    assert panel.SERVER_START_GRACE_S <= 12
+    assert sum(call.args[0] for call in panel.time.sleep.call_args_list) <= 12
 
 
 def test_a_process_that_dies_reports_failure(startup: Path, monkeypatch) -> None:

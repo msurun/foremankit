@@ -105,7 +105,7 @@ PROFILE_FIELDS = ("ctx", "tg_tok_s", "ncmoe", "threads", "kv_cache", "reasoning"
 MANUAL_RANGES = {"ctx": (int, 2048, 262144), "ncmoe": (int, 0, 99), "threads": (int, 1, 64),
                  "think_budget": (int, 0, 32768), "temp": (float, 0.0, 2.0)}
 MANUAL_CHOICES = {"kv_cache": ("f16", "q8_0", "q4_0"), "reasoning": ("off", "on")}
-SERVER_START_GRACE_S = 20  # seconds to catch failures during model allocation
+SERVER_START_GRACE_S = 12  # seconds to catch failures during model allocation
 SERVER_START_POLL_S = 1  # seconds between process and log checks
 SERVER_ERROR_LINES = 3  # nonempty stderr lines included in the panel error
 MODEL_MEMORY_FACTOR = 1.15  # allow 15 percent overhead beyond model weights
@@ -449,7 +449,8 @@ def _start_pairing_host() -> dict[str, Any]:
     try:
         subprocess.Popen([sys.executable, "-m", "foremankit.panel", "pair-serve"], cwd=ROOT, creationflags=flags,
                          env={**os.environ, "FOREMANKIT_PAIR_CODE": code},
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
     except OSError as problem:
         write_pairing_state(pairing.HostState(code=code, state="failed", detail=str(problem)))
         raise ValueError(f"Could not start pairing; retry: {problem}") from problem
@@ -1322,9 +1323,12 @@ def start_server(model: str, share: bool = False) -> str:
     share_flag = ",'-Share'" if share else ""
     arguments = (f"'-NoProfile','-ExecutionPolicy','Bypass','-File','\"{ps_quote(script)}\"','-Model','{ps_quote(model)}',"
                  f"'-NoMenu','-Replace'{share_flag}")
+    # Detached descendants must not keep the VS Code host's stdio pipes open.
     result = subprocess.run(["powershell", "-NoProfile", "-Command",
                     (f"Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList {arguments} "
-                    f"-RedirectStandardOutput '{ps_quote(log)}' -RedirectStandardError '{ps_quote(log)}.err'")], check=False)
+                    f"-RedirectStandardOutput '{ps_quote(log)}' -RedirectStandardError '{ps_quote(log)}.err'")],
+                    check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
     if result is not None:
         wait_for_server_start(log)
     shared = " shared with the lab (-Share)" if share else ""
