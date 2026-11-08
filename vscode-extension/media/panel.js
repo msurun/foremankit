@@ -232,7 +232,10 @@
 
   // Stable field names preserve unfinished edits when navigating away and back.
   function draftKey(element) {
-    const identity = element.id || element.name || element.dataset.arg;
+    // A radio group shares one name and its state comes from the host: never restore it from a draft.
+    if (element.type === 'radio') return null;
+    const shared = element.name && element.dataset.arg ? `${element.name}:${element.dataset.arg}` : element.name;
+    const identity = element.id || shared || element.dataset.arg;
     return identity ? `${state.ui.tab}:${identity}` : null;
   }
 
