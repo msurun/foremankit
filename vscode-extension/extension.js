@@ -107,13 +107,130 @@ function terminal() {
   return existing || vscode.window.createTerminal({ name: 'ForemanKit', cwd: ROOT });
 }
 
+const MEDIA_DIRECTORY = vscode.Uri.file(path.join(__dirname, 'media'));
+const PANEL_SCRIPTS = ['strings.pl.js', 'panel.js', 'screen-overview.js', 'screen-agents.js',
+  'screen-nodes.js', 'screen-limits.js', 'screen-settings.js'];
+const AGENT_COMMANDS = Object.freeze({ plan: 'agent-plan', batch: 'agent-run-batch',
+  autopilot: 'agent-autopilot', ask: 'agent-ask-batch' });
+const MILLISECONDS_PER_SECOND = 1000;
+
+// Build resource URLs through VS Code so remote workspaces use the correct origin.
+function mediaHtml(webview) {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const resource = (name) => webview.asWebviewUri(vscode.Uri.joinPath(MEDIA_DIRECTORY, name));
+  const policy = `default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; `
+    + `script-src 'nonce-${nonce}'; img-src ${webview.cspSource};`;
+  const scripts = PANEL_SCRIPTS.map((name) =>
+    `<script nonce="${nonce}" src="${resource(name)}"></script>`).join('');
+  return `<!DOCTYPE html><html lang="pl"><head><meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="${policy}">
+    <link rel="stylesheet" href="${resource('panel.css')}"></head>
+    <body><div id="fk-root"></div>${scripts}
+    <script nonce="${nonce}">FK.start();</script></body></html>`;
+}
+
+// Only cached measurements are shown; a missing field must never look like zero.
+function statusParts(data) {
+  const reading = data?.usage?.last || {};
+  const parts = [];
+  if (Number.isFinite(reading.session_pct)) parts.push(`Claude ${reading.session_pct}%`);
+  if (Number.isFinite(reading.week_pct)) parts.push(`tydz. ${reading.week_pct}%`);
+  const retrySeconds = data?.runners?.codex?.retry_at;
+  if (Number.isFinite(retrySeconds) && retrySeconds * MILLISECONDS_PER_SECOND > Date.now()) {
+    const time = new Date(retrySeconds * MILLISECONDS_PER_SECOND);
+    const hours = String(time.getHours()).padStart(2, '0');
+    const minutes = String(time.getMinutes()).padStart(2, '0');
+    parts.push(`Codex do ${hours}:${minutes}`);
+  }
+  return parts;
+}
+
+// Quote each argument as data, including apostrophes and shell metacharacters.
+function quoteArgument(value) {
+  if (process.platform === 'win32') return "'" + value.replace(/'/g, "''") + "'";
+  return "'" + value.replace(/'/g, "'\"'\"'") + "'";
+}
+
+// Reject terminal control characters before any text reaches the visible shell.
+function validateArguments(args) {
+  if (!Array.isArray(args) || args.some((value) =>
+    typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value))) {
+    throw new TypeError('Provide command arguments as an array of strings without control characters.');
+  }
+  if (args.some((value) => value === '--project' || value.startsWith('--project='))) {
+    throw new TypeError('The panel sets --project .; remove the project argument.');
+  }
+  return args;
+}
+
+// An encoded PowerShell script keeps the user's configured terminal shell from reinterpreting arguments.
+function sendAgentCommand(command, args, mergeOnly = false) {
+  const project = workspaceDir() || ROOT;
+  const invocation = ['fk', command, ...args, '--project', '.'];
+  const line = invocation.map(quoteArgument).join(' ');
+  let script = process.platform === 'win32'
+    ? `Set-Location -LiteralPath ${quoteArgument(project)} -ErrorAction Stop; & ${line}`
+    : `cd -- ${quoteArgument(project)} && ${line}`;
+  if (mergeOnly) script = guardedMergeScript(project, line);
+  if (process.platform === 'win32') script = `Write-Host ${quoteArgument(line)}; ${script}`;
+  const terminalLine = process.platform === 'win32'
+    ? 'powershell.exe -NoProfile -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64')
+    : script;
+  const term = terminal();
+  term.show();
+  term.sendText(terminalLine);
+}
+
+// The CLI merges into HEAD, so enforce the target promised by the confirmation dialog.
+function guardedMergeScript(project, line) {
+  if (process.platform === 'win32') {
+    return `Set-Location -LiteralPath ${quoteArgument(project)} -ErrorAction Stop; `
+      + `if ((git branch --show-current) -eq 'main') { & ${line} } `
+      + `else { Write-Error 'Switch to main before merging from the panel.' }`;
+  }
+  return `cd -- ${quoteArgument(project)} && if [ "$(git branch --show-current)" = main ]; `
+    + `then ${line}; else printf '%s\\n' 'Switch to main before merging from the panel.'; fi`;
+}
+
+// Match the real batch-report shape instead of guessing a task ID from its branch name.
+function mergeArguments(message) {
+  validateArguments([message.branch, message.report]);
+  const project = workspaceDir() || ROOT;
+  const reportPath = path.resolve(project, message.report);
+  const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  const matches = (report.tasks || []).filter((task) => task.branch === message.branch);
+  if (matches.length !== 1 || typeof matches[0].id !== 'string') {
+    throw new Error('Select a branch with exactly one task in the batch report.');
+  }
+  return ['--report', reportPath, '--id', matches[0].id];
+}
+
 class Panel {
-  constructor() { this.view = null; this.timer = null; }
+  // Own the status item for the lifetime of the extension, including when the view is hidden.
+  constructor() {
+    this.view = null; this.timer = null;
+    this.statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
+    this.statusItem.command = 'foremankit.panel.focus';
+    this.statusItem.tooltip = 'ForemanKit';
+  }
+
+  // Dispose the persistent VS Code item when the extension unloads.
+  dispose() { this.statusItem.dispose(); }
+
+  // Reuse the existing poll without launching another backend request.
+  updateStatusItem(data) {
+    const parts = statusParts(data);
+    this.statusItem.text = parts.join(' \u00b7 ');
+    if (parts.length) this.statusItem.show();
+    else this.statusItem.hide();
+  }
 
   resolveWebviewView(view) {
     this.view = view;
-    view.webview.options = { enableScripts: true };
-    view.webview.html = html();
+    view.webview.options = { enableScripts: true, localResourceRoots: [MEDIA_DIRECTORY] };
+    view.webview.html = vscode.workspace.getConfiguration('foremankit').get('legacyPanel', false)
+      ? html() : mediaHtml(view.webview);
     view.webview.onDidReceiveMessage((message) => this.handle(message));
     this.timer = setInterval(() => this.pushStatus(), POLL_MS);
     this.workersTimer = setInterval(() => this.pushWorkers(), WORKERS_POLL_MS);
@@ -134,7 +251,10 @@ class Panel {
 
   async refreshModelNames() { await backend(['refresh-models']); await this.pushStatus(); }
 
-  post(message) { if (this.view) this.view.webview.postMessage(message); }
+  post(message) {
+    if (message.type === 'agentRuns') this.updateStatusItem(message.data);
+    if (this.view) this.view.webview.postMessage(message);
+  }
   async pushStatus() { if (this.view && this.view.visible && !this.busy) this.post({ type: 'status', data: await backend(['status']) }); }
   async pushDelegations() { if (this.view && this.view.visible) this.post({ type: 'delegations', data: await backend(['delegations']) }); }
   async pushAgentRuns() { if (this.view && this.view.visible) this.post({ type: 'agentRuns', data: await backend(['agent-runs']) }); }
@@ -153,6 +273,31 @@ class Panel {
     if (message.type === 'thinking') { await this.quickAnswer(['thinking', '--levels', message.levels]); return; }
     if (message.type === 'quick') await this.runQuick(message.action, message.model, message.share);
     if (message.type === 'terminal') await this.runLong(message);
+    if (message.type === 'merge' || message.type === 'agentStart') await this.handleAgentAction(message);
+  }
+
+  // Surface invalid messages and unreadable reports instead of silently skipping the action.
+  async handleAgentAction(message) {
+    try {
+      if (message.type === 'merge') await this.mergeBranch(message);
+      else {
+        const command = AGENT_COMMANDS[message.kind];
+        if (!Object.hasOwn(AGENT_COMMANDS, message.kind)) {
+          throw new TypeError('Choose plan, batch, autopilot or ask.');
+        }
+        sendAgentCommand(command, validateArguments(message.args));
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage('ForemanKit: ' + error.message);
+    }
+  }
+
+  // Keep merge approval explicit; the terminal command retains the CLI's own checks.
+  async mergeBranch(message) {
+    const args = mergeArguments(message);
+    const button = `Scal ${message.branch} do main`;
+    if (!(await this.confirm(`Scal ${message.branch} do main?`, button))) return;
+    sendAgentCommand('agent-merge', validateArguments(args), true);
   }
 
   async confirm(text, button) {
@@ -846,6 +991,7 @@ $('nightOn').onchange = () => send({ type: 'config', action: 'nightSet', enabled
 function activate(context) {
   const panel = new Panel();
   context.subscriptions.push(
+    panel,
     vscode.window.registerWebviewViewProvider('foremankit.panel', panel),
     vscode.commands.registerCommand('foremankit.refresh', () => panel.handle({ type: 'refresh' })));
 }
