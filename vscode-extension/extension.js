@@ -232,6 +232,7 @@ class Panel {
     view.webview.html = vscode.workspace.getConfiguration('foremankit').get('legacyPanel', false)
       ? html() : mediaHtml(view.webview);
     view.webview.onDidReceiveMessage((message) => this.handle(message));
+    this.pushProject();
     this.timer = setInterval(() => this.pushStatus(), POLL_MS);
     this.workersTimer = setInterval(() => this.pushWorkers(), WORKERS_POLL_MS);
     this.liveTimer = setInterval(() => this.pushLive(), LIVE_POLL_MS);
@@ -255,6 +256,13 @@ class Panel {
     if (message.type === 'agentRuns') this.updateStatusItem(message.data);
     if (this.view) this.view.webview.postMessage(message);
   }
+
+  // Identify the workspace by its folder basename, even when its display name is customized.
+  pushProject() {
+    const directory = workspaceDir();
+    this.post({ type: 'project', data: { name: directory ? path.basename(directory) : '' } });
+  }
+
   async pushStatus() { if (this.view && this.view.visible && !this.busy) this.post({ type: 'status', data: await backend(['status']) }); }
   async pushDelegations() { if (this.view && this.view.visible) this.post({ type: 'delegations', data: await backend(['delegations']) }); }
   async pushAgentRuns() { if (this.view && this.view.visible) this.post({ type: 'agentRuns', data: await backend(['agent-runs']) }); }
@@ -265,7 +273,7 @@ class Panel {
   async pushModels() { this.post({ type: 'models', data: await backend(['models']) }); }
 
   async handle(message) {
-    if (message.type === 'refresh') { await this.pushStatus(); await this.pushModels(); await this.pushWorkers(); await this.pushDelegations(); await this.pushAgentRuns(); return; }
+    if (message.type === 'refresh') { this.pushProject(); await this.pushStatus(); await this.pushModels(); await this.pushWorkers(); await this.pushDelegations(); await this.pushAgentRuns(); return; }
     if (message.type === 'config') { await this.runConfig(message); return; }
     if (message.type === 'preset') { await this.runPreset(message.name); return; }
     if (message.type === 'pair') { await this.runPair(message); return; }
