@@ -14,6 +14,12 @@
   const PERCENT_MAX = 100;
   const WARNING_PERCENT = 75;
   const ERROR_PERCENT = 90;
+  const DIAGNOSTIC_THROTTLE_MS = 500; // Minimum milliseconds between identical messages.
+  const diagnosticTimes = new Map();
+  // Capture failures before initialization and clicks before action handlers change the UI.
+  window.addEventListener('error', reportError, true);
+  window.addEventListener('unhandledrejection', reportRejection, true);
+  document.addEventListener('click', reportClick, true);
   const saved = vscode.getState() || {};
   const strings = Object.assign({
     'common.title': 'ForemanKit', 'common.refresh': 'Odśwież', 'common.undo': 'Cofnij',
@@ -111,7 +117,7 @@
     return `<span class="meter" role="meter" aria-label="${esc(options.label || t('common.unknown'))}" aria-valuemin="0" aria-valuemax="100" ${reading}><span class="${esc(kind)}" style="width:${value}%"></span></span>`;
   }
 
-  // Forward only explicit screen actions to the extension host.
+  // Forward screen actions and diagnostics to the extension host.
   function post(message) {
     if (message.type === 'lead' && message.action === 'set') {
       state.leadPending = { vendor: message.vendor, until: Date.now() + LEAD_PENDING_DURATION_MS };
@@ -120,6 +126,56 @@
       leadPendingTimer = setTimeout(expireLeadPending, LEAD_PENDING_DURATION_MS);
     }
     vscode.postMessage(message);
+  }
+
+  // Expire old keys so repeated diagnostics cannot grow the cache indefinitely.
+  function postDiagnostic(details) {
+    const message = { type: 'diag', ...details };
+    const key = JSON.stringify(message);
+    const now = Date.now();
+    for (const [previousKey, sentAt] of diagnosticTimes) {
+      if (now - sentAt >= DIAGNOSTIC_THROTTLE_MS) diagnosticTimes.delete(previousKey);
+    }
+    if (diagnosticTimes.has(key)) return;
+    diagnosticTimes.set(key, now);
+    post(message);
+  }
+
+  // Omit directories, URL parameters and fragments from error source names.
+  function sourceFileName(source) {
+    return String(source || '').split(/[?#]/)[0].split(/[\\/]/).pop();
+  }
+
+  // Report browser failures without changing their default handling.
+  function reportError(event) {
+    postDiagnostic({ kind: 'error', message: String(event.message || 'Unknown error'),
+      source: sourceFileName(event.filename), line: event.lineno || 0 });
+  }
+
+  // Rejections may contain an Error or a primitive instead of browser location fields.
+  function reportRejection(event) {
+    const reason = event.reason;
+    postDiagnostic({ kind: 'error',
+      message: String(reason?.message ?? reason ?? 'Unhandled rejection'),
+      source: sourceFileName(reason?.fileName), line: reason?.lineNumber || 0 });
+  }
+
+  // Describe only action metadata or tag/class names; never read form values or text.
+  function clickTarget(element) {
+    if (element.hasAttribute('data-act')) {
+      return `${element.tagName} data-act=${element.dataset.act} data-arg=${element.dataset.arg || ''}`;
+    }
+    return `${element.tagName}.${Array.from(element.classList).join('.')}`;
+  }
+
+  // Observe disabled actions too, without cancelling or dispatching the click.
+  function reportClick(event) {
+    const target = event.target?.closest ? event.target : event.target?.parentElement;
+    if (!target) return;
+    const element = target.closest('[data-act]') || target;
+    postDiagnostic({ kind: 'click', target: clickTarget(element),
+      disabled: Boolean(element.disabled), ariaDisabled: element.getAttribute('aria-disabled'),
+      busy: !!state.busy, tab: state.ui.tab });
   }
 
   // Release the optimistic choice even if the host sends no further messages.
