@@ -189,7 +189,8 @@
   // Give the loader one stable shell rather than replacing the entire document.
   function ensureShell() {
     if (document.getElementById('panel')) return;
-    const root = document.getElementById('app') || document.body.appendChild(document.createElement('div'));
+    const host = document.getElementById('fk-root') || document.body;
+    const root = document.getElementById('app') || host.appendChild(document.createElement('div'));
     root.id = 'app';
     root.classList.add('app');
     root.innerHTML = '<div class="shell"><div class="top" id="fk-top"></div><main class="body" id="panel" role="tabpanel" tabindex="-1"></main></div><div class="toastwrap" id="fk-toast" aria-live="polite"></div>';
