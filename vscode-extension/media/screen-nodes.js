@@ -6,7 +6,11 @@
   if (FK.screens.nodes) return;
   const DEFAULT_PRIORITY = 10;
   const SECOND_MS = 1000;
+  const START_TIMEOUT_MS = 90 * SECOND_MS; // Milliseconds allowed for loading a model.
   const draft = {};
+  let lastStartedModel = '';
+  let startTimer;
+  let isModelRequired = false;
   let countdownTimer;
   let isStarting = false;
 
@@ -17,6 +21,7 @@
     'nodes.starting': 'Ładowanie modelu', 'nodes.model': 'Model',
     'nodes.start': 'Uruchom z wybranym modelem', 'nodes.stop': 'Zatrzymaj serwer',
     'nodes.startBusy': 'Uruchamianie serwera…',
+    'nodes.startHint': 'Uruchamianie serwera… (do ok. minuty)',
     'nodes.doesNotFit': '(nie zmieści się w GPU)',
     'nodes.cannotStart': 'Model nie zmieści się w pamięci GPU. Wybierz mniejszy model.',
     'nodes.role': 'Rola serwera', 'nodes.orchestrator': 'Orkiestrator',
@@ -99,15 +104,42 @@
     const status = state.status || {};
     const server = status.server || {};
     const models = Array.isArray(state.models) ? state.models : [];
-    const choices = [['', FK.t('nodes.choose')], ...models.map(modelChoice)];
+    const selectedModel = chooseModel(models, server.model);
+    const choices = models.map(modelChoice);
+    if (!selectedModel) choices.unshift(['', FK.t('nodes.choose')]);
+    draft.model = selectedModel;
     return `<section class="sec"><h3 class="sec-h">${text('local')}</h3><div class="box rcard">
       <div class="rhead"><b>llama-server</b>${serverPill(server)}<span class="desc mono">${FK.esc(server.model || FK.t('nodes.unknown'))}</span></div>
       <p class="desc">${text('context', server.n_ctx ?? FK.t('nodes.unknown'))}</p>${gpuDetails(state.gpu)}
-      <div class="form">${select('model', 'model', choices, '')}</div>
-      <div class="btns">${button('start', isStarting ? 'startBusy' : 'start', '', !!state.busy || isStarting)}${button('stop', 'stop', '', !!state.busy)}</div>
+      <div class="form">${select('model', 'model', choices, selectedModel)}</div>
+      <div class="btns">${button('start', isStarting ? 'startBusy' : 'start', '', !!state.busy || isStarting)}${button('stop', 'stop', '', !!state.busy)}</div>${startFeedback()}
       ${roleControls(status.role)}<label class="swrow"><span>${text('share')}</span><input type="checkbox" name="share" data-act="nodes.draft" data-arg="share"${draft.share ? ' checked' : ''}></label>
       <p class="desc">${text('shareHelp')}</p>${button('target', 'target', 'this')}
       </div></section>`;
+  }
+
+  // Server names may omit the filename suffix and use a different word separator.
+  function normalizeModelName(name) {
+    return String(name || '').toLowerCase().replace(/_/g, '-');
+  }
+
+  // Preserve an explicit selection while preferring the owner's last launch on a fresh view.
+  function chooseModel(models, serverModel) {
+    const available = models.filter(model => model.file && model.fits !== false);
+    const selected = models.find(model => model.file && model.file === draft.model);
+    const remembered = available.find(model => model.file === lastStartedModel);
+    const serverName = normalizeModelName(serverModel);
+    const running = serverName && available.find(model =>
+      normalizeModelName(model.file).includes(serverName));
+    return (selected || remembered || running || available.find(model => model.tuned === true)
+      || available[0])?.file || '';
+  }
+
+  // Keep launch feedback next to the controls, including across polling renders.
+  function startFeedback() {
+    if (isModelRequired && !draft.model) return `<p role="alert">${text('choose')}</p>`;
+    if (isStarting) return `<p role="status">${text('startHint')}</p>`;
+    return '';
   }
 
   // Enabled means Auto in this protocol; forced On has no backend action.
@@ -279,13 +311,27 @@
   function startServer(argument, element) {
     const fields = values(element, '.rcard');
     if (isStarting) return;
-    if (!fields.model) return FK.toast(FK.t('nodes.choose'));
+    if (!fields.model) {
+      isModelRequired = true;
+      FK.toast(FK.t('nodes.choose'));
+      return FK.render(true);
+    }
     const model = (FK.state.models || []).find(model => model.file === fields.model);
     if (model?.fits === false) return FK.toast(FK.t('nodes.cannotStart'));
+    beginStarting(fields.model, element);
+    FK.post({type: 'quick', action: 'start-server', model: fields.model, share: fields.share});
+    FK.render(true);
+  }
+
+  // No persistence helper is exposed by FK, so remember launches for this panel's lifetime.
+  function beginStarting(modelFile, element) {
+    isModelRequired = false;
+    lastStartedModel = modelFile;
+    draft.model = modelFile;
     isStarting = true;
+    startTimer = setTimeout(finishStarting, START_TIMEOUT_MS);
     element.textContent = FK.t('nodes.startBusy');
     element.disabled = true;
-    FK.post({type: 'quick', action: 'start-server', model: fields.model, share: fields.share});
   }
 
   // Unknown GPU capacity remains selectable; only a measured refusal gets a warning.
@@ -299,6 +345,13 @@
     const message = event.data;
     if (message?.type === 'toast') FK.toast(message.text);
     if (message?.type !== 'status' || !isStarting) return;
+    if (message.data?.server?.up !== true || message.data.server.starting) return;
+    finishStarting();
+  }
+
+  // A missing success update must not leave the launch button disabled indefinitely.
+  function finishStarting() {
+    clearTimeout(startTimer);
     isStarting = false;
     // A focused form normally postpones polling renders, but must not retain the busy hint.
     FK.render(true);
