@@ -107,6 +107,14 @@ trim:
 #   chat_path: optional chat-completions path for format: openai when the endpoint has no /v1 segment (default /v1/chat/completions).
 #   context: window in tokens (the session-length hint uses it). trim: optional gateway_trim overrides (default none).
 upstreams:
+  codex:
+    enabled: false
+    format: chatgpt
+    auth: codex
+    base_url: https://chatgpt.com/backend-api/codex
+    ceiling: internal
+    # Confirm the real model slug with GET /models for the logged-in plan.
+    models: {opus: gpt-5-codex, sonnet: gpt-5-codex, haiku: gpt-5-codex}
   deepseek:
     url: https://api.deepseek.com/anthropic
     key_env: DEEPSEEK_API_KEY
@@ -149,6 +157,7 @@ upstreams:
 # Gemini carry no static tier here: the tier (auto / flash / pro; gemini also lite31) comes from the panel's per-provider
 # switch. Kaggle is a single model (`main`). Claude 5.5 names (claude-*-5-5) are not routes and always go to Anthropic.
 model_routes:
+  fm-codex: {upstream: codex}
   # Clear custom ids, typeable in /model (always work, regardless of the old-version names below).
   fm-deepseek: {upstream: deepseek}               # tier from the panel switch
   fm-gemini: {upstream: gemini}                   # tier from the panel switch
@@ -162,6 +171,7 @@ model_routes:
 model_picker:
   replace_built_in: true
   options:
+    - {model: fm-codex, label: "Codex", description: "ChatGPT subscription (enable upstream first)", behaves_as: claude-sonnet-5-5}
     - {model: claude-opus-5-5, label: "Opus 5.5", description: "Anthropic"}
     - {model: claude-sonnet-5-5, label: "Sonnet 5.5", description: "Anthropic"}
     - {model: claude-haiku-5-5, label: "Haiku 5.5", description: "Anthropic"}
