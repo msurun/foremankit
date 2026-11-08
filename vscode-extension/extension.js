@@ -242,13 +242,16 @@ class Panel {
   // Own the status item for the lifetime of the extension, including when the view is hidden.
   constructor() {
     this.view = null; this.timer = null;
+    this.leadQueue = Promise.resolve();
+    this.leadSequence = 0;
+    this.outputChannel = vscode.window.createOutputChannel('ForemanKit');
     this.statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
     this.statusItem.command = 'foremankit.panel.focus';
     this.statusItem.tooltip = 'ForemanKit';
   }
 
   // Dispose the persistent VS Code item when the extension unloads.
-  dispose() { this.statusItem.dispose(); }
+  dispose() { this.statusItem.dispose(); this.outputChannel.dispose(); }
 
   // Reuse the existing poll without launching another backend request.
   updateStatusItem(data) {
@@ -286,6 +289,9 @@ class Panel {
   async refreshModelNames() { await backend(['refresh-models']); await this.pushStatus(); }
 
   post(message) {
+    if (message.type === 'lead') {
+      message = { ...message, data: { ...message.data, seq: ++this.leadSequence } };
+    }
     if (message.type === 'agentRuns') this.updateStatusItem(message.data);
     if (this.view) this.view.webview.postMessage(message);
   }
@@ -306,23 +312,47 @@ class Panel {
   async pushModels() { this.post({ type: 'models', data: await backend(['models']) }); }
 
   /** Publish the persisted lead selection without starting a session. */
-  async pushLead() {
-    this.post({ type: 'lead', data: await backend(['lead-status']) });
+  pushLead() {
+    return this.handleLead({ action: 'refresh' });
   }
 
-  /** Apply only explicit lead actions and report refused launches to the webview. */
-  async handleLead(message) {
+  /** Keep each action and its status read together, including refresh requests. */
+  handleLead(message) {
+    this.leadQueue = this.leadQueue.then(() => this.runLead(message));
+    return this.leadQueue;
+  }
+
+  /** Record the backend outcome and persisted selection in chronological order. */
+  logLead(message, result, status) {
+    this.outputChannel.appendLine(`${new Date().toISOString()} ${JSON.stringify({
+      action: message.action, vendor: message.vendor || null, result, status,
+    })}`);
+  }
+
+  /** Apply an explicit action and report its resulting persisted selection. */
+  async runLead(message) {
+    let result = null;
+    let status = null;
     try {
-      const result = await backend(leadArguments(message));
+      if (message.action !== 'refresh') result = await backend(leadArguments(message));
       if (message.action === 'launch' && result.ok === true) launchLead(result);
-      const status = await backend(['lead-status']);
+      status = await backend(['lead-status']);
+      this.publishLead(message, result, status);
+    } catch (error) {
+      result = { ...result, error: error.message };
+      vscode.window.showErrorMessage('ForemanKit: ' + error.message);
+    } finally {
+      // Logging inside the queue preserves the order of the backend operations.
+      this.logLead(message, result, status);
+    }
+  }
+
+  /** Preserve launch refusals alongside the status used to render the lead radio. */
+  publishLead(message, result, status) {
       const data = message.action === 'launch' && result.ok !== true
         ? { ...status, launch: { ok: false, reason: result.reason || result.error } } : status;
       this.post({ type: 'lead', data });
-      if (result.error) vscode.window.showErrorMessage('ForemanKit: ' + result.error);
-    } catch (error) {
-      vscode.window.showErrorMessage('ForemanKit: ' + error.message);
-    }
+      if (result?.error) vscode.window.showErrorMessage('ForemanKit: ' + result.error);
   }
 
   async handle(message) {
