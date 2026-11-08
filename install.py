@@ -86,6 +86,8 @@ HELP_COMMANDS = AGENT_RUN_COMMANDS + READ_ONLY_COMMANDS + (
     "profile", "orchestrator", "delegation", "supervisor", "supervise", "llm",
     "review", "regress", "kaggle", "delegate",
 )
+LEAD_MARKER = "lead-added.json"
+LEAD_MCP_VENDORS = ("codex", "opencode")
 PERMISSIONS_MARKER = "permissions-added.json"
 
 
@@ -577,6 +579,8 @@ class Installer:
         """
         vscode = Installer.vscode_user_dir()
         found: list[str] = []
+        found += [f"{vendor} lead {kind} still recorded"
+                  for kind, vendors in self._lead_record().items() for vendor in vendors]
         found += self._leftover_agents()
         found += self._leftover_rules()
         found += self._leftover_hooks()
@@ -591,7 +595,7 @@ class Installer:
 
     def report_status(self) -> None:
         """List every integration and the exact tracked files and permissions restore affects."""
-        for feature, present in self.installed_features().items():
+        for feature, present in {**self.installed_features(), **self.lead_features()}.items():
             print(f"{feature}: {'installed' if present else 'missing'}")
         record = self._read_json(self._snapshot_record()) or {"existed": {}}
         for key, existed in record["existed"].items():
@@ -922,6 +926,111 @@ class Installer:
             head, tail = current.rstrip("\n"), ""
         parts = [part for part in (head, f"{BEGIN}\n{block.strip()}\n{END}" if block else "", tail) if part]
         return "\n\n".join(parts) + "\n"
+
+    def _lead_record(self) -> dict:
+        """Read ownership separately from the original-file snapshots."""
+        return self._read_json(STATE_DIR / LEAD_MARKER) or {"rules": [], "mcp": []}
+
+    def _save_lead_record(self, record: dict) -> None:
+        """Persist successful additions immediately so a later failure stays removable."""
+        if not self.dry:
+            destination = STATE_DIR / LEAD_MARKER
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    def install_lead_rules(self, enabled: bool) -> None:
+        """Install global lead instructions only for available CLI vendors on opt-in."""
+        if not enabled:
+            return
+        from foremankit import lead, lead_rules
+        record = self._lead_record()
+        for vendor in lead.CLI_VENDORS:
+            if not lead._find_binary(vendor):
+                self.say(f"{vendor}: CLI missing; skipping lead rules and MCP")
+                continue
+            self.say(f"install {vendor} lead rules: {lead_rules.rules_path(vendor)}")
+            if self.dry:
+                self.say(f"{vendor}: would register MCP" if vendor in LEAD_MCP_VENDORS
+                         else "agy uses the fk shell command")
+                continue
+            lead_rules.install(vendor)
+            record["rules"] = list(dict.fromkeys([*record["rules"], vendor]))
+            self._save_lead_record(record)
+            self._install_lead_mcp(vendor, record)
+
+    def _install_lead_mcp(self, vendor: str, record: dict) -> None:
+        """Preserve existing registrations; claim only successfully added MCP entries."""
+        from foremankit import lead
+        if vendor not in LEAD_MCP_VENDORS or vendor in record["mcp"]:
+            return
+        if self._lead_mcp_present(vendor):
+            self.say(f"{vendor}: preserving existing {MCP_NAME} MCP entry")
+            return
+        result = lead.register_mcp(vendor)
+        self.say(result["message"])
+        if result["ok"]:
+            record["mcp"].append(vendor)
+            self._save_lead_record(record)
+
+    @staticmethod
+    def _lead_mcp_present(vendor: str) -> bool:
+        """Inspect global configuration without running a CLI or changing user files."""
+        home = Path.home()
+        if vendor == "codex":
+            path = home / ".codex/config.toml"
+            content = path.read_text(encoding="utf-8") if path.exists() else ""
+            return bool(re.search(r"(?m)^\s*\[mcp_servers\.[\"']?foremankit[\"']?\]", content))
+        paths = (home / ".config/opencode/opencode.json",
+                 home / ".config/opencode/opencode.jsonc")
+        # A conservative name check also protects commented JSON from being overwritten.
+        return any(path.exists() and re.search(r'"foremankit"\s*:',
+                   path.read_text(encoding="utf-8")) for path in paths)
+
+    def remove_lead_rules(self) -> None:
+        """Remove recorded rules and MCP additions, retaining failed removals for retry."""
+        from foremankit import lead_rules
+        record = self._lead_record()
+        for vendor in tuple(record["rules"]):
+            self.say(f"remove {vendor} lead rules")
+            if not self.dry:
+                lead_rules.uninstall(vendor)
+                record["rules"].remove(vendor)
+                self._save_lead_record(record)
+        for vendor in tuple(record["mcp"]):
+            self._remove_lead_mcp(vendor, record)
+        marker = STATE_DIR / LEAD_MARKER
+        if not self.dry and not any(record.values()) and marker.exists():
+            marker.unlink()
+
+    def _remove_lead_mcp(self, vendor: str, record: dict) -> None:
+        """Remove only the named server, preserving all other vendor configuration."""
+        from foremankit import lead
+        binary = lead._find_binary(vendor)
+        if not binary:
+            self.say(f"! Install {vendor} to remove its recorded MCP entry; retry --uninstall.")
+            return
+        command = [binary, "mcp", "remove", MCP_NAME]
+        if vendor == "opencode":
+            command.append("--global")
+        completed = self.run(command, check=False)
+        if completed is not None and completed.returncode:
+            self.say(f"! Cannot remove {vendor} MCP: {completed.stderr}; retry --uninstall.")
+        elif not self.dry:
+            record["mcp"].remove(vendor)
+            self._save_lead_record(record)
+
+    def lead_features(self) -> dict[str, bool]:
+        """Report rules on disk and recorded MCP entries without invoking vendors."""
+        from foremankit import lead, lead_rules
+        features = {}
+        for vendor in lead.CLI_VENDORS:
+            path = lead_rules.rules_path(vendor)
+            content = path.read_text(encoding="utf-8") if path.exists() else ""
+            features[f"{vendor} lead rules"] = bool(content) if vendor == "agy" else (
+                lead_rules.BEGIN_MARKER in content and lead_rules.END_MARKER in content)
+            if vendor in LEAD_MCP_VENDORS:
+                features[f"{vendor} lead MCP"] = self._lead_mcp_present(vendor)
+        return features
 
     def install_agent_run(self, enabled: bool) -> None:
         """Install opt-in command wrappers and narrowly scoped Claude permissions."""
@@ -1338,6 +1447,8 @@ def _add_install_flags(ap: argparse.ArgumentParser) -> None:
     """Flags that choose which parts of the install run: router mode, llama-server, VS Code panel, Claude Code."""
     ap.add_argument("--agent-run", "--permissions", action="store_true",
                     help="install fk wrappers and agent permissions (never agent-merge)")
+    ap.add_argument("--lead-rules", action="store_true",
+                    help="install available CLI lead rules and codex/opencode MCP")
     ap.add_argument("--router", action="store_true",
                     help="with --local-orchestrator: also switch Claude Code to router mode (local models); default is direct mode")
     ap.add_argument("--with-llama", action="store_true",
@@ -1381,6 +1492,7 @@ def _remove_installed_parts(inst: Installer, py: Path) -> None:
     """Undo the Claude Code and VS Code parts of the install, the same steps as the install, each one reversed."""
     inst.migrate_legacy()   # an install made under the old name "agentkit" is cleaned up as well
     inst.remove_agent_run()
+    inst.remove_lead_rules()
     inst.remove_agents()
     inst.install_rules(remove=True)
     inst.register_mcp(py, remove=True)
@@ -1427,6 +1539,7 @@ def run_install(inst: Installer, args: argparse.Namespace) -> None:
     if args.local_orchestrator:
         inst.ensure_llama_server(args.with_llama)
     inst.install_agent_run(args.agent_run)
+    inst.install_lead_rules(args.lead_rules)
     report_keys()
     print(f"\nNext: `{py} -m foremankit.cli status`  (or activate .venv and run `foremankit status`)")
 
