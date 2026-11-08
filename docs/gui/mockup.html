@@ -1,0 +1,1209 @@
+<title>Projekt panelu ForemanKit</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: proposal chrome (Plex) around a simulated VS Code window; the panel itself uses VS Code's own UI font and
+   theme colours (each token notes the --vscode-* variable it maps to), and adapts by container width, not viewport. */
+:root{
+  --page:#eef1f5; --page-fg:#1d2430; --page-muted:#556070; --page-line:#d5dbe3;
+  --vs-title:#dfe3e8;            /* titleBar.activeBackground */
+  --abar:#f8f8f8;                /* activityBar.background */
+  --side:#f8f8f8;                /* sideBar.background */
+  --editor:#ffffff;              /* editor.background */
+  --sbar:#f8f8f8; --sbar-fg:#3b3b3b; /* statusBar.* */
+  --fg:#3b3b3b;                  /* foreground */
+  --muted:#5f5f5f;               /* descriptionForeground */
+  --line:#e3e3e3;                /* panel.border / widget.border */
+  --line2:#c8c8c8;
+  --hover:#ebebeb;               /* list.hoverBackground */
+  --input:#ffffff; --input-line:#c8c8c8; /* input.* */
+  --accent:#005fb8;              /* button.background */
+  --on-accent:#ffffff;           /* button.foreground */
+  --link:#005fb8;                /* textLink.foreground */
+  --focus:#005fb8;               /* focusBorder */
+  --btn2:#e5e5e5; --btn2-fg:#3b3b3b; /* button.secondary* */
+  --ok:#1a7f37; --ok-bg:#e3f2e7; /* testing.iconPassed */
+  --warn:#7d5300; --warn-bg:#fdf1d3; /* editorWarning.foreground */
+  --err:#b42318; --err-bg:#fbe5e2; /* errorForeground */
+  --info:#005fb8; --info-bg:#e3eefa;
+  --bar:#b9c6d6; --code-bg:#f1f3f6;
+  --add:#1a7f37; --del:#b42318;
+  --brand:#e3a21a;               /* helmet mark only, never a status */
+  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Ubuntu",sans-serif; /* --vscode-font-family */
+  --mono:"JetBrains Mono",Consolas,"Cascadia Mono","Courier New",monospace;      /* --vscode-editor-font-family */
+  --chrome:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --page:#0d1015; --page-fg:#d8dde5; --page-muted:#929cab; --page-line:#262c35;
+  --vs-title:#1f1f1f; --abar:#181818; --side:#181818; --editor:#1f1f1f; --sbar:#181818; --sbar-fg:#cccccc;
+  --fg:#cccccc; --muted:#a0a0a0; --line:#2b2b2b; --line2:#3e3e3e; --hover:#2a2d2e;
+  --input:#313131; --input-line:#3e3e3e; --accent:#0078d4; --on-accent:#ffffff; --link:#4daafc; --focus:#2f8fe8;
+  --btn2:#313131; --btn2-fg:#cccccc; --ok:#5ac57d; --ok-bg:#15301e; --warn:#e3b341; --warn-bg:#33290f;
+  --err:#f38b78; --err-bg:#3b1e1a; --info:#4daafc; --info-bg:#13283d; --bar:#3b4757; --code-bg:#262a30;
+  --add:#5ac57d; --del:#f38b78; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --page:#0d1015; --page-fg:#d8dde5; --page-muted:#929cab; --page-line:#262c35;
+  --vs-title:#1f1f1f; --abar:#181818; --side:#181818; --editor:#1f1f1f; --sbar:#181818; --sbar-fg:#cccccc;
+  --fg:#cccccc; --muted:#a0a0a0; --line:#2b2b2b; --line2:#3e3e3e; --hover:#2a2d2e;
+  --input:#313131; --input-line:#3e3e3e; --accent:#0078d4; --on-accent:#ffffff; --link:#4daafc; --focus:#2f8fe8;
+  --btn2:#313131; --btn2-fg:#cccccc; --ok:#5ac57d; --ok-bg:#15301e; --warn:#e3b341; --warn-bg:#33290f;
+  --err:#f38b78; --err-bg:#3b1e1a; --info:#4daafc; --info-bg:#13283d; --bar:#3b4757; --code-bg:#262a30;
+  --add:#5ac57d; --del:#f38b78; color-scheme:dark }
+
+*{box-sizing:border-box}
+body{background:var(--page);color:var(--page-fg);font-family:var(--chrome);font-size:14px;line-height:1.5;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 48px}
+:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+.wrap{max-width:1320px;margin:0 auto;display:grid;gap:22px}
+
+/* proposal chrome */
+.ph{display:flex;flex-wrap:wrap;gap:14px 28px;align-items:flex-end;justify-content:space-between}
+.ph h1{margin:0;font-size:26px;font-weight:600;letter-spacing:-.01em;text-wrap:balance;display:flex;align-items:center;gap:10px}
+.ph p{margin:4px 0 0;color:var(--page-muted);max-width:62ch}
+.ctrls{display:flex;flex-wrap:wrap;gap:10px 18px}
+.ctrl{display:grid;gap:4px}
+.ctrl>span{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--page-muted);font-weight:600}
+.seg{display:inline-flex;border:1px solid var(--page-line);border-radius:6px;overflow:hidden;background:var(--editor)}
+.seg button{font:inherit;font-size:13px;border:0;background:transparent;color:var(--page-fg);padding:5px 10px;cursor:pointer;border-right:1px solid var(--page-line)}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
+.stage-grid{display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
+@media (min-width:1180px){.mode-side .stage-grid{grid-template-columns:minmax(0,1fr) 300px}}
+.notes{font-size:13.5px;color:var(--page-fg);display:grid;gap:10px;align-content:start}
+.notes h2{margin:0;font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--page-muted)}
+.notes ul{margin:0;padding-left:18px;display:grid;gap:7px}
+.mode-wide .notes ul{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));column-gap:28px}
+.map h2{font-size:18px;margin:0 0 4px;font-weight:600}
+.map p{margin:0 0 12px;color:var(--page-muted);max-width:70ch}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--page-line);border-radius:6px;background:var(--editor)}
+table.fm{border-collapse:collapse;width:100%;font-size:13px;min-width:640px}
+table.fm th,table.fm td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+table.fm th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600;background:var(--side)}
+table.fm tr:last-child td{border-bottom:0}
+.freq{display:inline-block;font-size:11.5px;padding:0 7px;border-radius:9px;white-space:nowrap}
+.f-d{background:var(--info-bg);color:var(--info)} .f-s{background:var(--warn-bg);color:var(--warn)} .f-r{background:var(--code-bg);color:var(--muted)} .f-c{border:1px dashed var(--line2);color:var(--muted)}
+
+/* simulated VS Code window */
+.vsc{height:660px;display:flex;flex-direction:column;border:1px solid var(--line2);border-radius:8px;overflow:hidden;background:var(--editor);box-shadow:0 8px 28px rgb(15 25 40 / .12);min-width:0}
+.vtitle{height:30px;flex:none;background:var(--vs-title);color:var(--muted);font:12px var(--ui);display:flex;align-items:center;justify-content:center;border-bottom:1px solid var(--line)}
+.vmain{flex:1;min-height:0;display:flex}
+.abar{width:48px;flex:none;background:var(--abar);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding-top:6px;gap:2px}
+.abar span{width:48px;height:44px;display:grid;place-items:center;color:var(--muted);position:relative}
+.abar span.on{color:var(--fg);box-shadow:inset 2px 0 0 var(--fg)}
+.abar .ic{width:22px;height:22px}
+.abar .badge{position:absolute;right:8px;bottom:8px;min-width:16px;height:16px;border-radius:8px;background:var(--accent);color:var(--on-accent);font:600 10px/16px var(--ui);text-align:center;padding:0 4px}
+.sidebar{width:min(var(--sbw),calc(100% - 48px));flex:none;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line);min-width:0}
+.sbhead{height:35px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 20px;font:600 11px var(--ui);letter-spacing:.04em;color:var(--fg)}
+.sbhead .tools{display:flex;gap:2px}
+.iconbtn{border:0;background:transparent;color:var(--fg);width:26px;height:26px;border-radius:4px;display:grid;place-items:center;cursor:pointer}
+.iconbtn:hover{background:var(--hover)}
+.editor-fake{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--editor)}
+.etabs{height:35px;flex:none;display:flex;background:var(--side);border-bottom:1px solid var(--line);font:13px var(--ui)}
+.etab{display:flex;align-items:center;gap:6px;padding:0 14px;color:var(--muted);border-right:1px solid var(--line)}
+.etab.on{background:var(--editor);color:var(--fg);box-shadow:inset 0 1px 0 var(--accent)}
+.etab .ic{width:14px;height:14px}
+pre.yaml{margin:0;padding:12px 0;font:12.5px/1.6 var(--mono);color:var(--muted);overflow:auto;flex:1}
+pre.yaml .ln{display:inline-block;width:42px;text-align:right;padding-right:14px;opacity:.55;user-select:none}
+pre.yaml .k{color:var(--info)} pre.yaml .s{color:var(--ok)}
+.editor-real{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--editor)}
+.editor-real .app{background:var(--editor)}
+.statusbar{height:24px;flex:none;background:var(--sbar);color:var(--sbar-fg);border-top:1px solid var(--line);display:flex;align-items:center;gap:2px;padding:0 6px;font:12px var(--ui);overflow:hidden;white-space:nowrap}
+.statusbar button{font:inherit;color:inherit;background:transparent;border:0;height:22px;padding:0 7px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;border-radius:3px}
+.statusbar button:hover{background:var(--hover)}
+.statusbar .ic{width:14px;height:14px}
+.statusbar .sp{flex:1}
+@media (max-width:719px){.editor-fake{display:none}.sidebar{width:calc(100% - 48px)}}
+
+/* ===== the panel (webview) ===== */
+.app{container:app/inline-size;flex:1;min-height:0;overflow:auto;font:13px/1.45 var(--ui);color:var(--fg);background:var(--side);position:relative}
+.app *{font-family:inherit}
+.app code,.app .mono{font-family:var(--mono);font-size:12px}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
+.top{position:sticky;top:0;z-index:3;background:var(--side)}
+.editor-real .top{background:var(--editor)}
+.app-head{display:flex;align-items:center;gap:8px;padding:8px 12px 6px;flex-wrap:wrap}
+.app-head .proj{font-weight:600}
+.app-head .ago{color:var(--muted);font-size:12px;margin-left:auto;display:flex;align-items:center;gap:4px}
+.app-head .title{display:none;font-size:18px;font-weight:600;align-items:center;gap:8px}
+.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-bottom:1px solid var(--line);padding:0 4px}
+.tab{position:relative;border:0;background:transparent;color:var(--muted);cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px 6px;font-size:11px;border-bottom:2px solid transparent;margin-bottom:-1px;min-width:0}
+.tab span.l{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab:hover{color:var(--fg)}
+.tab[aria-selected="true"]{color:var(--fg);border-bottom-color:var(--accent)}
+.tab .cnt{position:absolute;top:2px;left:calc(50% + 5px);min-width:15px;height:15px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:10px;line-height:15px;padding:0 4px;font-weight:600}
+.body{padding:12px 12px 28px;display:grid;gap:18px;align-content:start}
+.sec{display:grid;gap:8px;min-width:0}
+.sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.sec-h a,.sec-h button.lnk{text-transform:none;letter-spacing:0;font-weight:400;font-size:12px}
+.box{background:var(--editor);border:1px solid var(--line);border-radius:4px}
+.editor-real .box{background:var(--side)}
+.desc{color:var(--muted);font-size:12px;margin:0}
+.muted{color:var(--muted)}
+.num{font-variant-numeric:tabular-nums}
+.lnk{border:0;background:none;padding:0;color:var(--link);cursor:pointer;font:inherit;text-decoration:none}
+.lnk:hover{text-decoration:underline}
+.btn{font-size:13px;border:1px solid transparent;border-radius:3px;min-height:26px;padding:3px 11px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;background:var(--accent);color:var(--on-accent);line-height:1.2}
+.btn:hover{filter:brightness(1.08)}
+.btn.sec{background:var(--btn2);color:var(--btn2-fg)}
+.btn.danger{background:transparent;color:var(--err);border-color:var(--err)}
+.btn.danger.solid{background:var(--err);color:var(--editor)}
+.btn.sm{font-size:12px;min-height:22px;padding:1px 8px}
+.btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
+.btns{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;padding:1px 7px 1px 5px;border-radius:9px;white-space:nowrap;line-height:17px}
+.pill .ic{width:13px;height:13px;stroke-width:1.8}
+.p-ok{background:var(--ok-bg);color:var(--ok)} .p-warn{background:var(--warn-bg);color:var(--warn)}
+.p-err{background:var(--err-bg);color:var(--err)} .p-info{background:var(--info-bg);color:var(--info)}
+.p-mute{background:var(--code-bg);color:var(--muted)}
+.tag{font-size:11px;border:1px solid var(--line2);border-radius:3px;padding:0 5px;color:var(--muted);white-space:nowrap}
+.tag.rr{border-color:var(--warn);color:var(--warn);font-weight:600;letter-spacing:.03em}
+.banner{display:grid;grid-template-columns:18px minmax(0,1fr);gap:4px 8px;padding:9px 10px;border-radius:4px;border:1px solid}
+.banner.err{background:var(--err-bg);border-color:var(--err);color:var(--fg)} .banner.err>.ic{color:var(--err)}
+.banner.warn{background:var(--warn-bg);border-color:var(--warn)} .banner.warn>.ic{color:var(--warn)}
+.banner.info{background:var(--info-bg);border-color:var(--info)} .banner.info>.ic{color:var(--info)}
+.banner b{display:block} .banner .btns{grid-column:2;margin-top:4px}
+.banner p{margin:0}
+
+/* meters */
+.meters{display:grid;gap:10px}
+.mrow{display:grid;gap:3px}
+.mtop{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.mtop b{font-size:15px}
+.meter{height:6px;border-radius:3px;background:var(--line);overflow:hidden;position:relative}
+.meter>span{display:block;height:100%;border-radius:3px;background:var(--accent)}
+.meter>span.warn{background:var(--warn)} .meter>span.err{background:var(--err)}
+.meter>i{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--fg);opacity:.55}
+.msub{font-size:12px;color:var(--muted)}
+
+/* inbox */
+.inbox{list-style:none;margin:0;padding:0}
+.inbox li{display:grid;grid-template-columns:18px minmax(0,1fr);gap:2px 8px;padding:9px 10px;border-bottom:1px solid var(--line)}
+.inbox li:last-child{border-bottom:0}
+.inbox li>.ic{margin-top:1px}
+.inbox .k-review>.ic,.inbox .k-ready>.ic{color:var(--info)} .inbox .k-pause>.ic{color:var(--warn)} .inbox .k-config>.ic,.inbox .k-fail>.ic{color:var(--err)}
+.inbox .t{font-weight:600;min-width:0;overflow-wrap:anywhere}
+.inbox .s{color:var(--muted);font-size:12px;grid-column:2}
+.inbox .a{grid-column:2;margin-top:5px}
+.empty{padding:16px 12px;text-align:left;color:var(--muted);display:grid;gap:8px}
+.empty b{color:var(--fg)}
+
+/* switch */
+.swrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:start;padding:8px 10px;border-bottom:1px solid var(--line)}
+.swrow:last-child{border-bottom:0}
+.swrow .lbl{font-weight:600}
+.swrow .desc{grid-column:1}
+.swrow .extra{grid-column:1/-1}
+.sw{width:34px;height:18px;border-radius:9px;border:1px solid var(--line2);background:var(--input);position:relative;cursor:pointer;padding:0;margin-top:1px}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--muted);transition:left .15s}
+.sw[aria-checked="true"]{background:var(--accent);border-color:var(--accent)}
+.sw[aria-checked="true"]::after{left:18px;background:var(--on-accent)}
+.sw[disabled]{opacity:.45;cursor:not-allowed}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;border:1px solid var(--line2);border-radius:11px;padding:1px 8px;background:transparent;color:var(--fg);cursor:pointer}
+.chip:hover{background:var(--hover)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
+.d-ok{background:var(--ok)} .d-warn{background:var(--warn)} .d-err{background:var(--err)} .d-info{background:var(--info)}
+.chip.off{color:var(--muted);text-decoration:line-through}
+
+/* stats */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.stat{background:var(--editor);padding:8px 10px;display:grid;gap:1px}
+.editor-real .stat{background:var(--side)}
+.stat b{font-size:17px;font-weight:600}
+.stat span{font-size:12px;color:var(--muted)}
+.feed{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:12.5px}
+.feed li{display:grid;grid-template-columns:38px 16px minmax(0,1fr);gap:6px;align-items:start}
+.feed time{color:var(--muted)}
+.feed .ok{color:var(--ok)} .feed .err{color:var(--err)} .feed .warn{color:var(--warn)} .feed .info{color:var(--info)}
+
+/* segmented inside the panel */
+.pseg{display:flex;border:1px solid var(--line2);border-radius:4px;overflow:hidden;flex-wrap:nowrap}
+.pseg button{flex:1;border:0;border-right:1px solid var(--line2);background:var(--input);color:var(--fg);font-size:12px;padding:4px 4px;cursor:pointer;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pseg button:last-child{border-right:0}
+.pseg button[aria-pressed="true"],.pseg button[aria-selected="true"]{background:var(--accent);color:var(--on-accent)}
+.subs .sub{display:none}
+.subs .sub.on{display:grid}
+
+/* tasks */
+.tasks{list-style:none;margin:0;padding:0}
+.task{padding:9px 10px;border-bottom:1px solid var(--line);display:grid;gap:5px}
+.task:last-child{border-bottom:0}
+.t-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.t-head b{font-family:var(--mono);font-size:12.5px}
+.t-meta{font-size:12px;color:var(--muted)}
+.t-line{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.add{color:var(--add)} .del{color:var(--del)}
+.summary{display:flex;flex-wrap:wrap;gap:5px}
+.bhead{padding:10px;border-bottom:1px solid var(--line);display:grid;gap:6px}
+.bhead h3{margin:0;font-size:14px;font-weight:600}
+.bfoot{padding:8px 10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;border-top:1px solid var(--line)}
+
+/* confirmation sheet */
+.sheet{margin-top:4px;border:1px solid var(--line2);border-radius:4px;background:var(--side);padding:10px;display:grid;gap:9px}
+.editor-real .sheet{background:var(--editor)}
+.sheet h4{margin:0;font-size:14px;display:flex;align-items:center;gap:6px}
+.facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:0;font-size:12.5px}
+.facts dt{color:var(--muted)} .facts dd{margin:0;overflow-wrap:anywhere}
+.files{list-style:none;margin:2px 0 0;padding:0;font-family:var(--mono);font-size:11.5px;display:grid;gap:1px}
+.findings{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:12px}
+.findings li{border-left:2px solid var(--line2);padding-left:8px}
+.findings li.med{border-color:var(--warn)} .findings li.low{border-color:var(--line2)}
+.findings code{background:var(--code-bg);padding:0 3px;border-radius:2px}
+.check{display:flex;gap:7px;align-items:flex-start;font-size:13px;cursor:pointer}
+.check input{margin:2px 0 0;accent-color:var(--accent)}
+fieldset{border:0;margin:0;padding:0;display:grid;gap:4px}
+legend{font-size:12px;color:var(--muted);padding:0;margin-bottom:2px}
+.fine{font-size:11.5px;color:var(--muted);margin:0}
+.cmd{font-size:12px}
+.cmd summary{cursor:pointer;color:var(--link)}
+.cmdline{display:flex;gap:6px;align-items:flex-start;margin-top:5px}
+.cmdline code{flex:1;min-width:0;background:var(--code-bg);padding:5px 7px;border-radius:3px;overflow-wrap:anywhere;user-select:all;display:block}
+.ninp{width:56px;background:var(--input);color:var(--fg);border:1px solid var(--input-line);border-radius:2px;padding:2px 5px;font-size:12px}
+.req{color:var(--warn);font-size:12px}
+
+/* runners, nodes */
+.cards{display:grid;gap:8px}
+.rcard{padding:9px 10px;display:grid;gap:6px}
+.rhead{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;align-items:start}
+.rhead b{font-size:13.5px}
+.rhead .desc{grid-column:1}
+.rstate{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:4px 10px;margin:0;font-size:12px}
+.kv div{display:grid}
+.kv dt{color:var(--muted);font-size:11px}
+.kv dd{margin:0;font-variant-numeric:tabular-nums}
+.rcard.dim>*:not(.rhead){opacity:.55}
+.tri{display:inline-flex;border:1px solid var(--line2);border-radius:3px;overflow:hidden}
+.tri button{border:0;border-right:1px solid var(--line2);background:var(--input);color:var(--fg);font-size:11.5px;padding:2px 7px;cursor:pointer}
+.tri button:last-child{border-right:0}
+.tri button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
+.code6{font-family:var(--mono);font-size:26px;letter-spacing:.18em;font-weight:500;user-select:all}
+.vitals{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:5px 12px 7px;border-top:1px solid var(--line);font-size:12px}
+.vitals .vg{display:flex;align-items:center;gap:6px;min-width:0}
+.vitals .vg .meter{width:64px;flex:none}
+.vitals .vr{display:flex;flex-wrap:wrap;gap:2px 10px;color:var(--muted)}
+.vitals .vr button{all:unset;cursor:pointer;color:var(--fg);border-radius:3px;padding:0 2px}
+.vitals .vr button:focus-visible{outline:2px solid var(--focus,var(--accent));outline-offset:1px}
+.vitals .vr em{font-style:normal;color:var(--muted)}
+.rl{display:grid;gap:8px}.rl .r1{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:baseline}
+.rl .tag{font-size:11px;color:var(--muted);border:1px solid var(--line2);border-radius:9px;padding:0 6px;white-space:nowrap}
+.spark{width:100%;height:34px;display:block}
+.form{display:grid;gap:8px}
+.form label.f{display:grid;gap:3px;font-size:12px;color:var(--muted)}
+.form input[type=text],.form input[type=url],.form input[type=password],.form input[type=number],.form textarea,.form select,.app select{background:var(--input);color:var(--fg);border:1px solid var(--input-line);border-radius:2px;padding:4px 6px;font-size:13px;width:100%;min-width:0}
+.form textarea{resize:vertical;min-height:56px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.radios{display:grid;gap:4px}
+.radios label{display:flex;gap:6px;align-items:flex-start;font-size:13px;color:var(--fg)}
+.radios label.dis{color:var(--muted)}
+.radios input{margin:2px 0 0;accent-color:var(--accent)}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:0;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;padding:5px 0;font-size:12.5px;color:var(--muted)}
+.steps li::before{content:counter(s);width:20px;height:20px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font-size:11px}
+.steps li.now{color:var(--fg);font-weight:600} .steps li.now::before{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.steps li.done::before{content:"✓";background:var(--ok-bg);border-color:var(--ok);color:var(--ok)}
+.rate{display:grid;grid-template-columns:86px minmax(0,1fr) 72px;gap:8px;align-items:center;font-size:12.5px}
+.rate .meter{height:8px}
+.rates{display:grid;gap:7px}
+.legend{display:flex;gap:12px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:8px;border-radius:2px;margin-right:4px;vertical-align:0}
+.bar2{height:8px;border-radius:3px;background:var(--line);position:relative;overflow:hidden}
+.bar2 .p3{position:absolute;inset:0 auto 0 0;background:var(--bar)}
+.bar2 .p1{position:absolute;inset:0 auto 0 0;background:var(--accent)}
+.ttable{width:100%;border-collapse:collapse;font-size:12.5px}
+.ttable th,.ttable td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line)}
+.ttable th{font-size:11px;color:var(--muted);font-weight:600}
+.ttable td.r,.ttable th.r{text-align:right;font-variant-numeric:tabular-nums}
+.ttable tr:last-child td{border-bottom:0}
+.chart{width:100%;height:auto;display:block}
+.chart text{fill:var(--muted);font:10px var(--ui)}
+.chart .v{fill:var(--fg);font-weight:600}
+.opt{display:grid;grid-template-columns:18px minmax(0,1fr);gap:2px 8px;padding:9px 10px;border-bottom:1px solid var(--line);cursor:pointer}
+.opt:last-child{border-bottom:0}
+.opt input{margin:2px 0 0;accent-color:var(--accent)}
+.opt .desc{grid-column:2}
+details.more{border-top:1px solid var(--line)}
+details.more>summary{cursor:pointer;padding:8px 10px;font-weight:600;list-style:none;display:flex;justify-content:space-between;gap:8px}
+details.more>summary::after{content:"▸";color:var(--muted)}
+details.more[open]>summary::after{content:"▾"}
+details.more>div{padding:0 10px 10px;display:grid;gap:8px}
+.toastwrap{position:sticky;bottom:0;z-index:4;padding:0 10px 10px;display:grid}
+.toast{background:var(--fg);color:var(--side);border-radius:4px;padding:8px 10px;font-size:12.5px;display:flex;gap:10px;align-items:center;justify-content:space-between;box-shadow:0 4px 14px rgb(0 0 0 / .25)}
+.toast .lnk{color:var(--side);text-decoration:underline;font-weight:600}
+.spin{width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:sp 0.8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.span2{min-width:0}
+
+/* wide layout: the same webview as an editor tab */
+@container app (min-width: 720px){
+  .shell{display:grid;grid-template-columns:196px minmax(0,1fr);grid-template-rows:auto 1fr;min-height:100%}
+  .top{display:contents}
+  .app-head{grid-column:1/-1;padding:16px 24px 10px;border-bottom:1px solid var(--line)}
+  .body{grid-column:2;grid-row:2}
+  .app-head .title{display:flex}
+  .app-head .proj{font-weight:400;color:var(--muted)}
+  .tabs{grid-column:1;grid-row:2;display:flex;flex-direction:column;border-bottom:0;border-right:1px solid var(--line);padding:12px 8px;gap:2px;position:sticky;top:0;align-self:start}
+  .tab{flex-direction:row;justify-content:flex-start;gap:10px;font-size:13px;padding:7px 10px;border-bottom:0;margin:0;border-radius:4px}
+  .tab[aria-selected="true"]{background:var(--hover);box-shadow:inset 2px 0 0 var(--accent)}
+  .tab .cnt{position:static;margin-left:auto}
+  .body{grid-template-columns:repeat(2,minmax(0,1fr));padding:20px 28px 40px;gap:22px 28px;max-width:1120px}
+  .span2{grid-column:1/-1}
+  .subs .sub{display:grid}
+  .subs .subnav{display:none}
+  .inbox li{grid-template-columns:18px minmax(0,1fr) auto}
+  .inbox .a{grid-column:3;grid-row:1/span 2;margin:0;align-self:center}
+  .task{grid-template-columns:minmax(0,1fr) auto;column-gap:16px}
+  .task>.t-actions{grid-column:2;grid-row:1/span 2;align-self:start}
+  .task>.sheet{grid-column:1/-1}
+}
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 16 16"><path d="M2 7.5 8 2.5l6 5V14h-4v-4H6v4H2z"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="5" cy="3.5" r="1.5"/><circle cx="5" cy="12.5" r="1.5"/><circle cx="11" cy="5" r="1.5"/><path d="M5 5v6M11 6.5c0 3-6 2.2-6 4.5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 16 16"><path d="M2.5 11.5a5.5 5.5 0 1 1 11 0"/><path d="M8 11.5l3-4"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M6 3.5v9M10 3.5v9"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.2 14.2 13H1.8z"/><path d="M8 6.5v3M8 11.3v.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.4h-2.4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.8 13 3.6v4c0 3-2.2 5.3-5 6.6-2.8-1.3-5-3.6-5-6.6v-4z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></symbol>
+  <symbol id="i-out" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M11.5 9.5v4h-9v-9h4"/></symbol>
+  <symbol id="i-skip" viewBox="0 0 16 16"><path d="M3.5 3.5l5 4.5-5 4.5zM11.5 3.5v9"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="9.5" r="1.5"/><path d="M4.5 5v6M4.5 5c0 3 3 4.5 5.5 4.5"/></symbol>
+  <symbol id="i-files" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5"/><rect x="9" y="2.5" width="4.5" height="4.5"/><rect x="2.5" y="9" width="4.5" height="4.5"/><rect x="9" y="9" width="4.5" height="4.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M3.5 10.5h-1v-8h8v1"/></symbol>
+  <symbol id="i-term" viewBox="0 0 16 16"><path d="M3 4.5l3.5 3.5L3 11.5M8 11.5h5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-dot" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5" fill="currentColor"/></symbol>
+  <symbol id="i-helmet" viewBox="0 0 16 16"><path d="M2.2 11.2a5.8 5.8 0 0 1 11.6 0z" fill="currentColor" stroke="none"/><path d="M1.5 11.2h13v1.6h-13z" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<div class="wrap" id="root">
+  <header class="ph">
+    <div>
+      <h1><svg class="ic" style="width:28px;height:28px;color:var(--brand)"><use href="#i-helmet"/></svg>Projekt panelu ForemanKit</h1>
+      <p>Propozycja do akceptacji przed wdrożeniem. Makieta jest klikalna: zakładki, przełączniki, scalanie i parowanie działają na danych przykładowych z typowego dnia pracy nad Crosscut.</p>
+    </div>
+    <div class="ctrls" id="ctrls"></div>
+  </header>
+  <div id="stage"></div>
+  <section class="map" aria-labelledby="map-h">
+    <h2 id="map-h">Mapa funkcji</h2>
+    <p>Każda funkcja dzisiejszego panelu i CLI, jej miejsce w nowym panelu i jak często jest potrzebna. Częstość to założenie do potwierdzenia przez właściciela.</p>
+    <div class="tbl-wrap"><table class="fm" id="fmap"></table></div>
+  </section>
+</div>
+
+<script>
+"use strict";
+/* ---------- helpers ---------- */
+const ic = (n, cls = "") => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+/** Polish plural: 1 zadanie, 2-4 zadania (not 12-14), 5+ zadań. */
+function plural(n, one, few, many) {
+  const a = n % 10, b = n % 100;
+  if (n === 1) return one;
+  return a >= 2 && a <= 4 && !(b >= 12 && b <= 14) ? few : many;
+}
+const usd = (v) => new Intl.NumberFormat("pl-PL", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v) + " USD";
+const intpl = (v) => new Intl.NumberFormat("pl-PL").format(v);
+const pill = (cls, icon, text) => `<span class="pill p-${cls}">${ic(icon)}${text}</span>`;
+const sw = (id, on, label, dis = false) => `<button class="sw" role="switch" id="sw-${id}" aria-checked="${on}" aria-label="${esc(label)}" data-act="toggle" data-arg="${id}"${dis ? " disabled" : ""}></button>`;
+const lvl = (p) => (p >= 90 ? "err" : p >= 70 ? "warn" : "");
+
+/* ---------- string catalog (one place to translate) ---------- */
+const T = {
+  tabs: { overview: "Przegląd", agents: "Agenci", nodes: "Węzły", budget: "Limity", settings: "Ustawienia" },
+  tabIcons: { overview: "home", agents: "branch", nodes: "server", budget: "gauge", settings: "gear" },
+  st: { merged: "Scalone", merged_after_fix: "Scalone po poprawce", passed: "Do przeglądu", failed: "Nieudane",
+        waiting: "Czeka", skipped: "Pominięte", rejected: "Odrzucone", conflict: "Konflikt scalania" },
+};
+
+/* ---------- state ---------- */
+const S = {
+  screen: "overview", frame: "side", width: 360, scenario: "typical", theme: "system",
+  agentsSub: "batch", sheet: { type: "merge", id: "gateway-hook" },
+  reviewed: false, verdict: "merged", blockers: 0, recheck: true, findings: false,
+  sw: { deleg: true, agents: true, codex: true, opencode: true, agy: true, night: false, share: true,
+        deepseek: true, gemini: true, free: true, local: true, agysrc: false },
+  supervisor: "auto", role: "both", orch: "claude", orchPending: null, done: {}, probing: {},
+  usageBusy: false, usageFresh: false, baseAt: "09:05", fixed: false,
+  flow: "plan", planStep: 0, pair: null, joinCode: "", nodeMode: { firefly: "auto", legion: "auto", kaggle: "auto" },
+  toast: null, sensPending: false,
+};
+
+/* ---------- sample data ---------- */
+const isEmpty = () => S.scenario === "empty";
+const isErr = () => S.scenario === "errors";
+
+function usage() {
+  if (isEmpty() && !S.usageFresh) return null;
+  if (isErr() && !S.usageFresh) return { error: true };
+  const fresh = S.usageFresh;
+  return { session: fresh ? 43 : 42, week: 61, sReset: "14:20", wReset: "pt 09:00", age: fresh ? "przed chwilą" : "12 min temu",
+           base: { at: S.baseAt, session: S.baseAt === "09:05" ? 34 : 43, week: S.baseAt === "09:05" ? 58 : 61 } };
+}
+
+function runners() {
+  const list = [
+    { id: "codex", label: "Codex", vendor: "OpenAI", model: "gpt-6.1-sol", data: "internal", today: isEmpty() ? 0 : 6, slots: [0, 1],
+      limit: null, note: "Limit ChatGPT jest wspólny z Twoim własnym Codexem.", state: isEmpty() ? "ready" : "paused", until: "15:40", strike: 2 },
+    { id: "opencode", label: "opencode", vendor: "DeepSeek", model: "deepseek-v4.1-flash-free", data: "normal", today: isEmpty() ? 0 : 3,
+      slots: [isEmpty() || isErr() ? 0 : 1, 3], limit: null, note: "Darmowe modele uczą się na danych: tylko dane normal.",
+      state: isEmpty() || isErr() ? "ready" : "busy" },
+    { id: "agy", label: "Antigravity", vendor: "Google", model: "flash_high", data: "internal", today: isEmpty() ? 0 : 4, slots: [0, 1],
+      limit: null, note: isErr() ? "2 nieudane próby na zadaniu docs: pomijany dla tego zadania." : "Ok. 10 min na zadanie + 3 min startu. Limit planu Pro: okno 5 h i limit tygodniowy, których nie da się odczytać.",
+      state: isErr() ? "strikes" : "ready" },
+  ];
+  for (const r of list) {
+    if (S.probing[r.id]) r.state = "probing";
+    if (!S.sw[r.id]) r.state = "off";
+    if (!S.sw.agents) r.state = "master";
+  }
+  return list;
+}
+
+const GW_FILES = ["gateway/hooks.py", "gateway/policy_check.py", "tests/test_hooks.py", "docs/gateway.md"];
+function batch() {
+  if (isEmpty()) return null;
+  const tasks = [
+    { id: "api", runner: "Codex", model: "gpt-6.1-sol", st: "merged", secs: "21 s", line: "3 pliki · +96 −12 · scalone 10:48" },
+    { id: "csv-writer", runner: "opencode", model: "deepseek-v4.1-flash-free", st: "merged_after_fix", secs: "64 s", line: "2 pliki · +71 −4 · 1 bloker poprawiony" },
+    { id: "gateway-hook", runner: "Codex", model: "gpt-6.1-sol", st: isErr() ? "conflict" : "passed", secs: "19 s", rr: true,
+      branch: "agent-run/3f9a21c0", files: GW_FILES, add: 182, del: 37, check: "python -m pytest tests/test_hooks.py -q", out: "38 passed (11,2 s)",
+      review: { by: "agy", vendor: "Google", high: 0, med: 2, low: 1 } },
+    { id: "ui-strings", runner: "agy", model: "flash_high", st: "passed", secs: "10 min 11 s", branch: "agent-run/b71e04d2",
+      files: ["crosscut/web/strings.pl.json", "tests/test_strings.py"], add: 58, del: 9, check: "python -m pytest tests/test_strings.py -q", out: "12 passed (2,1 s)", review: null },
+    { id: "tests-export", runner: "opencode", model: "deepseek-v4.1-flash-free", st: "failed", secs: "77 s", line: "sprawdzenie: 2 failed, 41 passed (test_export_units, test_export_empty)" },
+    { id: "docs", runner: "auto → Codex", model: "", st: "waiting", secs: "", line: "dane internal, przypięte do Codex · ponowienie 15:40" },
+    { id: "e2e", runner: "auto", model: "", st: "skipped", secs: "", line: "zależy od docs" },
+  ];
+  for (const t of tasks) if (S.done[t.id]) t.st = S.done[t.id];
+  return { goal: "Eksport raportu strojenia do CSV", plan: "tasks/export/plan.yaml", report: "tasks/export/batch.json", started: "10:12", tasks };
+}
+
+function inbox() {
+  if (isEmpty()) return [];
+  const items = [];
+  const b = batch();
+  for (const t of b.tasks) {
+    if (t.st === "conflict") items.push({ k: "fail", icon: "x", t: `${t.id}: konflikt scalania`, s: "Scalanie przerwane (git merge --abort), main bez zmian. Konflikt w gateway/hooks.py.", a: ["Otwórz konflikt", "go", "agents"] });
+    if (t.st === "passed" && t.rr) items.push({ k: "review", icon: "eye", t: `${t.id} gotowe do scalenia`, s: "WYMAGA RECENZJI · Codex · recenzja agy: 2 średnie uwagi", a: ["Przejrzyj", "openMerge", t.id] });
+    if (t.st === "passed" && !t.rr) items.push({ k: "ready", icon: "merge", t: `${t.id} przeszło sprawdzenie`, s: "agy · brak recenzji innym modelem", a: ["Przejrzyj", "openMerge", t.id] });
+  }
+  const codex = runners()[0];
+  if (codex.state === "paused") items.push({ k: "pause", icon: "pause", t: "Codex wstrzymany do 15:40", s: "Limit ChatGPT, próba 2 z 4. Zadanie docs czeka.", a: ["Spróbuj teraz", "probe", "codex"] });
+  if (isErr()) {
+    items.push({ k: "fail", icon: "server", t: "firefly nieosiągalny", s: "Brak odpowiedzi z 192.168.1.23:8080 od 11:02. Router pomija ten węzeł.", a: ["Testuj", "go", "nodes"] });
+    items.push({ k: "pause", icon: "gauge", t: "Delegacja: 94% dziennego limitu", s: "0,94 z 1,00 USD. Po przekroczeniu płatne wywołania zostaną pominięte.", a: ["Limity", "go", "budget"] });
+  } else if (!S.fixed) {
+    items.push({ k: "config", icon: "warn", t: "gemini: model zniknął z /models", s: "gemini-3.1-flash-preview nie jest już oferowany. Dostępny następca: gemini-3.2-flash.", a: ["Zamień model", "fixModel", ""] });
+  }
+  return items;
+}
+
+const NODES = () => {
+  const list = [
+    { id: "legion", name: "legion", host: "Neuron", me: true, tags: ["ten komputer"], st: "ok", stText: "Serwer działa", accept: "private", prio: 5,
+      speed: "31 tok/s", speedSrc: "zmierzona, przypięta", hw: "RTX 3070 8 GB" },
+    { id: "firefly", name: "firefly", host: "SGLTP1738", tags: ["praca"], st: isErr() ? "err" : "ok", stText: isErr() ? "Nieosiągalny od 11:02" : "Osiągalny, bezczynny",
+      accept: "private", prio: 1, speed: "9 tok/s", speedSrc: "nauczona, 14 pomiarów", hw: "HP ZBook Firefly, CPU" },
+    { id: "kaggle", name: "kaggle", host: "notatnik", tags: ["chmura"], st: isErr() ? "warn" : "ok", stText: isErr() ? "Adres nie odpowiada" : "Sesja do 18:10",
+      accept: "normal", prio: 9, speed: "54 tok/s", speedSrc: "nauczona, 6 pomiarów", hw: "2× T4" },
+  ];
+  return isEmpty() ? list.slice(0, 1) : list;
+};
+
+/* ---------- panel: header and tabs ---------- */
+function attentionCount() { return inbox().length; }
+function appHead() {
+  const n = attentionCount();
+  const state = isErr() ? pill("err", "x", "Router nie działa") : n ? pill("info", "dot", `${n} ${plural(n, "sprawa czeka", "sprawy czekają", "spraw czeka")}`) : pill("ok", "check", "Wszystko działa");
+  return `<div class="app-head">
+    <span class="title"><svg class="ic" style="width:20px;height:20px;color:var(--brand)"><use href="#i-helmet"/></svg>ForemanKit</span>
+    <span class="proj">Crosscut</span>${state}
+    <span class="ago">odświeżono 12 s temu <button class="iconbtn" data-act="refresh" aria-label="Odśwież">${ic("refresh")}</button></span>
+  </div>`;
+}
+function tabs() {
+  const n = attentionCount();
+  const agentsBadge = inbox().filter((i) => i.k === "review" || i.k === "ready").length;
+  return `<div class="tabs" role="tablist" aria-label="Sekcje panelu">${Object.keys(T.tabs).map((k) => {
+    const badge = k === "overview" && n ? n : k === "agents" && agentsBadge ? agentsBadge : 0;
+    const sel = S.screen === k;
+    return `<button class="tab" role="tab" id="tab-${k}" aria-selected="${sel}" aria-controls="panel" tabindex="${sel ? 0 : -1}" data-act="go" data-arg="${k}" title="${T.tabs[k]}">${ic(T.tabIcons[k])}<span class="l">${T.tabs[k]}</span>${badge ? `<span class="cnt" aria-label="${badge} do decyzji">${badge}</span>` : ""}</button>`;
+  }).join("")}</div>`;
+}
+
+/* ---------- shared blocks ---------- */
+function usageBlock(detail) {
+  const u = usage();
+  if (S.usageBusy) return `<div class="box" style="padding:12px"><span class="spin"></span> Odczytuję limit z oficjalnego klienta (claude -p /usage), ok. 9 s…</div>`;
+  if (!u) return `<div class="box empty"><b>Brak odczytu limitu Claude</b><span>Odczyt uruchamia oficjalny klient (<code>claude -p /usage</code>, ok. 9 s). Rób to oszczędnie: przed i po dłuższej pracy.</span><div class="btns"><button class="btn" data-act="readUsage">${ic("refresh")}Odczytaj teraz</button></div></div>`;
+  if (u.error) return `<div class="banner err">${ic("x")}<div><b>Nie udało się odczytać limitu</b><p class="desc">Nie znaleziono claude.exe w rozszerzeniu anthropic.claude-code-*. Zaktualizuj rozszerzenie Claude Code; ostatni udany odczyt: wczoraj 22:40 (sesja 18%, tydzień 57%).</p></div><div class="btns"><button class="btn sec sm" data-act="readUsage">Spróbuj ponownie</button><button class="lnk" data-act="toast" data-arg="Otwarto router.log">Pokaż szczegóły</button></div></div>`;
+  const ds = u.session - u.base.session, dw = u.week - u.base.week;
+  const row = (label, p, reset, d, b) => `<div class="mrow"><div class="mtop"><span>${label}</span><b class="num">${p}%</b></div>
+    <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="${label}"><span class="${lvl(p)}" style="width:${p}%"></span>${detail ? `<i style="left:${b}%" title="znacznik ${u.base.at}"></i>` : ""}</div>
+    <div class="msub num">reset ${reset} · ${d >= 0 ? "+" : ""}${d} pkt od znacznika ${u.base.at}</div></div>`;
+  return `<div class="box" style="padding:10px;display:grid;gap:10px"><div class="meters">${row("Sesja 5 h", u.session, u.sReset, ds, u.base.session)}${row("Tydzień", u.week, u.wReset, dw, u.base.week)}</div>
+    <div class="btns" style="justify-content:space-between"><span class="desc">Odczyt ${u.age}</span>
+    <span class="btns"><button class="btn sec sm" data-act="readUsage" title="Uruchamia claude -p /usage, ok. 9 s">${ic("refresh")}Odczytaj (~9 s)</button><button class="btn sec sm" data-act="mark">Ustaw znacznik</button></span></div>
+    ${S.usageFresh ? `<p class="fine">Odczytano przed chwilą: kolejny odczyt w ciągu kilku minut nic nowego nie pokaże.</p>` : ""}</div>`;
+}
+
+function errorBanner() {
+  if (!isErr()) return "";
+  return `<div class="banner err span2" role="alert">${ic("x")}<div><b>Router nie odpowiada na porcie 8765</b><p class="desc">Delegacja i tryb zewnętrzny nie działają. Claude działa normalnie, przebiegi agentów też (nie używają routera).</p></div>
+    <div class="btns"><button class="btn sm" data-act="toast" data-arg="Router uruchomiony (pid 18244)">Uruchom router</button><button class="btn sec sm" data-act="toast" data-arg="Otwarto router.log w edytorze">Pokaż router.log</button></div></div>`;
+}
+
+/* ---------- screen: overview ---------- */
+function scrOverview() {
+  const items = inbox();
+  const rs = runners();
+  const inboxHtml = items.length
+    ? `<ul class="inbox box">${items.map((i) => `<li class="k-${i.k}">${ic(i.icon)}<span class="t">${i.t}</span><span class="s">${i.s}</span><span class="a"><button class="btn ${i.k === "review" || i.k === "ready" ? "" : "sec"} sm" data-act="${i.a[1]}" data-arg="${i.a[2]}">${i.a[0]}</button></span></li>`).join("")}</ul>`
+    : `<div class="box empty"><b>Nic nie czeka na Twoją decyzję</b><span>Tu pojawią się gałęzie do przeglądu i scalenia, pauzy wykonawców i problemy konfiguracji.</span></div>`;
+  const chip = (r) => {
+    const m = { paused: ["warn", `pauza do ${r.until}`], busy: ["info", `pracuje ${r.slots[0]}/${r.slots[1]}`], ready: ["ok", r.limit ? `gotowy · ${r.today}/${r.limit}` : "gotowy"],
+                probing: ["info", "próba w toku"], strikes: ["warn", "pomijany dla docs"], off: ["", "wyłączony"], master: ["", "wyłączony"] }[r.state];
+    return `<button class="chip ${r.state === "off" || r.state === "master" ? "off" : ""}" data-act="goRunners">${`<span class="dot d-${m[0]}"></span>`}${r.label} · ${m[1]}</button>`;
+  };
+  const d = isEmpty() ? null : isErr() ? { calls: 41, cost: 0.94, eq: 3.4 } : { calls: 23, cost: 0.14, eq: 1.92 };
+  const stats = d
+    ? `<div class="stats"><div class="stat"><b class="num">${d.calls}</b><span>${plural(d.calls, "delegacja", "delegacje", "delegacji")} · ${usd(d.cost)}</span></div>
+       <div class="stat"><b class="num">~${usd(d.eq)}</b><span>te same zadania na Sonnet</span></div>
+       <div class="stat"><b class="num">7</b><span>przebiegów agentów · 4 zaliczone</span></div>
+       <div class="stat"><b class="num">71%</b><span>czystych scaleń (7 dni)</span></div></div>`
+    : `<div class="box empty"><b>Dziś jeszcze nic</b><span>Delegacje i przebiegi agentów pojawią się tu po pierwszym zadaniu.</span></div>`;
+  const feed = isEmpty() ? `<p class="desc">Brak aktywności.</p>` : `<ul class="feed">
+      <li><time>11:32</time>${ic("check", "ok")}<span><b class="mono">gateway-hook</b> zaliczone (Codex, 19 s), czeka na scalenie</span></li>
+      <li><time>11:20</time>${ic("pause", "warn")}<span>Codex wstrzymany: limit ChatGPT, ponowienie 15:40</span></li>
+      <li><time>11:05</time>${ic("check", "ok")}<span><b class="mono">ui-strings</b> zaliczone (agy, 10 min 11 s)</span></li>
+      <li><time>10:51</time>${ic("x", "err")}<span><b class="mono">tests-export</b> nieudane: 2 testy (opencode)</span></li>
+      <li><time>10:48</time>${ic("merge", "info")}<span><b class="mono">api</b> scalone do main, werdykt: czysto</span></li></ul>`;
+  const first = isEmpty() ? `<section class="sec span2"><h3 class="sec-h">Pierwsze kroki</h3><div class="box" style="padding:10px"><ol class="steps">
+      <li class="${S.usageFresh ? "done" : "now"}"><span>Odczytaj limit Claude, żeby mieć punkt odniesienia</span></li>
+      <li class="${S.usageFresh ? "now" : ""}"><span>Sprawdź pomocników: klucz DeepSeek jest w .env, klucza Gemini brak <button class="lnk" data-act="go" data-arg="settings">Ustawienia</button></span></li>
+      <li><span>Uruchom pierwszy plan agentów <button class="lnk" data-act="goNew">Agenci › Nowe</button></span></li></ol></div></section>` : "";
+  return `${errorBanner()}${first}
+    <section class="sec"><h3 class="sec-h">Limit Claude <button class="lnk" data-act="go" data-arg="budget">szczegóły</button></h3>${usageBlock(false)}</section>
+    <section class="sec"><h3 class="sec-h">Czeka na Ciebie</h3>${inboxHtml}</section>
+    <section class="sec"><h3 class="sec-h">Przełączniki</h3><div class="box">
+      <div class="swrow"><span class="lbl" id="l-deleg">Delegacja</span>${sw("deleg", S.sw.deleg, "Delegacja")}<p class="desc">${S.sw.deleg ? "Pomocnicy: DeepSeek, Gemini, darmowe chmury, modele lokalne" : "Wyłączona: wszystko robi Claude"}</p></div>
+      <div class="swrow"><span class="lbl">Przebiegi agentów</span>${sw("agents", S.sw.agents, "Przebiegi agentów")}<p class="desc">${S.sw.agents ? "Agenci w osobnych gałęziach git; scalasz Ty" : "Wyłączone w całości"}</p><div class="extra chips">${rs.map(chip).join("")}</div></div>
+      <div class="swrow"><span class="lbl">Orkiestrator</span><button class="lnk" data-act="go" data-arg="settings">Zmień</button><p class="desc">${S.orch === "claude" ? "Claude (subskrypcja), router nieużywany" : "Zewnętrzny przez router: DeepSeek, Gemini, model lokalny"}</p></div>
+    </div></section>
+    <section class="sec"><h3 class="sec-h">Dziś</h3>${stats}</section>
+    <section class="sec span2"><h3 class="sec-h">Ostatnia aktywność <button class="lnk" data-act="goHistory">historia</button></h3>${feed}</section>`;
+}
+
+/* ---------- screen: agents ---------- */
+function stPill(t) {
+  const m = { merged: ["ok", "check"], merged_after_fix: ["ok", "check"], passed: ["info", "eye"], failed: ["err", "x"], waiting: ["warn", "clock"],
+              skipped: ["mute", "skip"], rejected: ["mute", "x"], conflict: ["err", "x"] }[t.st];
+  return pill(m[0], m[1], T.st[t.st] + (t.st === "waiting" ? " do 15:40" : ""));
+}
+function mergeCmd(t) {
+  let c = `fk agent-merge --project ../Crosscut --report tasks/export/batch.json --id ${t.id}`;
+  if (t.rr) c += " --reviewed";
+  c += ` --verdict ${S.verdict}`;
+  if (S.verdict === "merged_after_fix" && S.blockers > 0) c += ` --blockers ${S.blockers}`;
+  if (S.recheck) c += ` --check "${t.check}"`;
+  return c;
+}
+function mergeSheet(t) {
+  const rv = t.review;
+  const ready = !t.rr || S.reviewed;
+  return `<div class="sheet" role="group" aria-labelledby="sh-${t.id}">
+    <h4 id="sh-${t.id}">${ic("merge")}Scalić ${t.id} do main?</h4>
+    <dl class="facts">
+      <dt>Gałąź</dt><dd class="mono">${t.branch} → main</dd>
+      <dt>Zmiany</dt><dd>${t.files.length} ${plural(t.files.length, "plik", "pliki", "plików")}, <span class="add num">+${t.add}</span> <span class="del num">−${t.del}</span> · <button class="lnk" data-act="toast" data-arg="Otwarto diff ${t.branch} w widoku różnic VS Code">Otwórz diff</button>
+        <ul class="files">${t.files.map((f) => `<li>${f}</li>`).join("")}</ul></dd>
+      <dt>Sprawdzenie</dt><dd>${pill("ok", "check", "zaliczone")} <code>${esc(t.check)}</code> · ${t.out}</dd>
+      <dt>Recenzja</dt><dd>${rv ? `${rv.by} (${rv.vendor}) ≠ autor ${t.runner} (OpenAI) · ${rv.high} wysokich, ${rv.med} średnie, ${rv.low} niska · <button class="lnk" data-act="findings">${S.findings ? "Ukryj uwagi" : "Pokaż uwagi"}</button>`
+        : `brak · <button class="lnk" data-act="toast" data-arg="Recenzja ui-strings zlecona: Codex (OpenAI), autor agy (Google)">Zleć recenzję innym modelem</button>`}</dd>
+    </dl>
+    ${rv && S.findings ? `<ul class="findings">
+      <li class="med"><b>Średnia</b> · gateway/hooks.py:88 · brak testu dla pustej treści żądania · <code>if body is None:</code></li>
+      <li class="med"><b>Średnia</b> · gateway/policy_check.py:41 · komunikat odmowy bez nazwy reguły utrudnia diagnozę · <code>raise PolicyRefused("refused")</code></li>
+      <li class="low"><b>Niska</b> · docs/gateway.md:12 · literówka w nazwie zmiennej · <code>FOREMANKIT_GATWAY_PORT</code></li></ul>` : ""}
+    ${t.rr ? `<div class="banner warn">${ic("shield")}<p><b>WYMAGA RECENZJI</b>Zmienia gateway/** (lista review_paths w routing.yaml). Przeczytaj diff przed scaleniem.</p></div>
+      <label class="check"><input type="checkbox" id="m-reviewed" data-change="reviewed"${S.reviewed ? " checked" : ""}> Przeczytałem diff tej gałęzi</label>` : ""}
+    <fieldset><legend>Werdykt (liczy się do wskaźnika czystych scaleń)</legend><div class="radios">
+      <label><input type="radio" name="verdict" id="v-merged" value="merged" data-change="verdict"${S.verdict === "merged" ? " checked" : ""}> Scalam bez zmian</label>
+      <label><input type="radio" name="verdict" id="v-fix" value="merged_after_fix" data-change="verdict"${S.verdict === "merged_after_fix" ? " checked" : ""}> Scalam po własnej poprawce</label>
+      ${S.verdict === "merged_after_fix" ? `<label style="padding-left:22px">Blokerów poprawionych: <input class="ninp" type="number" min="0" max="20" id="m-blockers" value="${S.blockers}" data-change="blockers"></label>` : ""}
+    </div></fieldset>
+    <label class="check"><input type="checkbox" id="m-recheck" data-change="recheck"${S.recheck ? " checked" : ""}> Po scaleniu uruchom sprawdzenie ponownie</label>
+    <p class="fine">Nic nie zostanie wypchnięte (push). Konflikt przerywa scalanie i zostawia main bez zmian. Jeśli sprawdzenie po scaleniu nie przejdzie, scalenie zostaje, a cofnięcie to <code>git reset --hard ORIG_HEAD</code>.</p>
+    <details class="cmd"><summary>Równoważne polecenie</summary><div class="cmdline"><code id="cmd-${t.id}">${esc(mergeCmd(t))}</code><button class="iconbtn" data-act="copy" data-arg="cmd-${t.id}" aria-label="Kopiuj polecenie">${ic("copy")}</button></div></details>
+    <div class="btns"><button class="btn" id="m-go" data-act="doMerge" data-arg="${t.id}"${ready ? "" : " disabled aria-describedby=\"m-why\""}>${ic("merge")}Scal ${t.id} do main</button><button class="btn sec" data-act="closeSheet">Anuluj</button></div>
+    ${ready ? "" : `<p class="req" id="m-why">Zaznacz „Przeczytałem diff”, aby odblokować scalanie.</p>`}
+  </div>`;
+}
+function rejectSheet(t) {
+  return `<div class="sheet" role="group" aria-labelledby="rj-${t.id}"><h4 id="rj-${t.id}">${ic("x")}Odrzucić ${t.id}?</h4>
+    <p class="desc">Werdykt „odrzucone” trafia do statystyk i obniża wskaźnik czystych scaleń wykonawcy ${t.runner}. Gałąź ${t.branch} zostaje; jej usunięcie to osobna decyzja.</p>
+    <label class="check">Blokerów znalezionych: <input class="ninp" type="number" min="0" max="20" id="r-blockers" value="${S.blockers}" data-change="blockers"></label>
+    <div class="btns"><button class="btn danger solid" data-act="doReject" data-arg="${t.id}">Odrzuć ${t.id}</button><button class="btn sec" data-act="closeSheet">Anuluj</button></div></div>`;
+}
+function taskRow(t) {
+  const open = S.sheet && S.sheet.id === t.id;
+  let actions = "";
+  if (t.st === "passed") actions = `<button class="btn sm" data-act="openMerge" data-arg="${t.id}">Scal…</button><button class="btn sec sm" data-act="toast" data-arg="Otwarto diff ${t.branch}">${ic("eye")}Diff</button><button class="btn danger sm" data-act="openReject" data-arg="${t.id}">Odrzuć…</button>`;
+  if (t.st === "conflict") actions = `<button class="btn sm" data-act="toast" data-arg="Otwarto gateway/hooks.py ze znacznikami konfliktu">Pokaż konflikt</button><button class="btn danger sm" data-act="openReject" data-arg="${t.id}">Odrzuć…</button>`;
+  if (t.st === "failed") actions = `<button class="btn sec sm" data-act="toast" data-arg="Otwarto wynik sprawdzenia tests-export">Wynik sprawdzenia</button>`;
+  if (t.st === "waiting") actions = `<button class="btn sec sm" data-act="probe" data-arg="codex">Spróbuj teraz</button>`;
+  const body = t.branch && (t.st === "passed" || t.st === "conflict")
+    ? `<div class="t-line">${t.files.length} ${plural(t.files.length, "plik", "pliki", "plików")} · <span class="add">+${t.add}</span> <span class="del">−${t.del}</span> · ${t.out}${t.review ? ` · recenzja ${t.review.by}: ${t.review.med} średnie` : " · bez recenzji"}${t.st === "conflict" ? " · konflikt w gateway/hooks.py, main bez zmian" : ""}</div>`
+    : `<div class="t-line">${t.line || ""}</div>`;
+  return `<li class="task"><div><div class="t-head">${stPill(t)}<b>${t.id}</b>${t.rr && t.st !== "merged" ? `<span class="tag rr">WYMAGA RECENZJI</span>` : ""}<span class="t-meta">${t.runner}${t.model ? " · " + t.model : ""}${t.secs ? " · " + t.secs : ""}</span></div>${body}</div>
+    ${actions ? `<div class="t-actions btns">${actions}</div>` : ""}
+    ${open ? (S.sheet.type === "merge" ? mergeSheet(t) : rejectSheet(t)) : ""}</li>`;
+}
+function batchSection() {
+  const b = batch();
+  if (!b) return `<div class="box empty"><b>Nie ma jeszcze żadnej partii</b><span>Partia to plan zadań dla agentów. Każde zadanie powstaje w osobnej gałęzi; nic nie trafia do main bez Twojego scalenia.</span><div class="btns"><button class="btn" data-act="goNew">${ic("plus")}Nowy plan</button></div></div>`;
+  const count = (st) => b.tasks.filter((t) => st.includes(t.st)).length;
+  const sum = [[["merged", "merged_after_fix"], "ok", "scalone"], [["passed"], "info", "do przeglądu"], [["waiting"], "warn", "czeka"], [["failed", "conflict"], "err", "nieudane"], [["skipped", "rejected"], "mute", "pominięte/odrzucone"]]
+    .map(([st, c, l]) => { const n = count(st); return n ? `<span class="pill p-${c}">${n} ${l}</span>` : ""; }).join("");
+  return `<div class="box"><div class="bhead"><h3>${b.goal}</h3><span class="desc mono">${b.plan} · start ${b.started} · poziom 2 z 3</span><div class="summary">${sum}</div></div>
+    <ul class="tasks">${b.tasks.map(taskRow).join("")}</ul>
+    <div class="bfoot"><span class="desc">Raport: <span class="mono">${b.report}</span></span><button class="btn sec sm" data-act="toast" data-arg="Wznowiono partię: zaliczone zadania pominięte, docs czeka na Codex">${ic("play")}Wznów partię</button></div></div>`;
+}
+function runnerCard(r) {
+  const st = {
+    paused: `${pill("warn", "pause", `Pauza do ${r.until}`)}<span class="desc">limit, próba ${r.strike} z 4</span><button class="btn sec sm" data-act="probe" data-arg="${r.id}">Spróbuj teraz</button>`,
+    busy: pill("info", "play", `Pracuje: ${r.slots[0]} z ${r.slots[1]} slotów`),
+    ready: pill("ok", "check", "Gotowy"),
+    probing: `${pill("info", "refresh", "Próba w toku")}<span class="desc">jeden przebieg sondujący</span>`,
+    strikes: `${pill("warn", "warn", "Pomijany dla 1 zadania")}`,
+    off: pill("mute", "x", "Wyłączony"),
+    master: pill("mute", "x", "Wyłączony (główny przełącznik)"),
+  }[r.state];
+  const limit = r.limit ? `${r.today} / ${r.limit} <span class="muted">(miękki)</span>` : `${r.today} <span class="muted">(bez limitu)</span>`;
+  return `<div class="box rcard ${r.state === "off" || r.state === "master" ? "dim" : ""}">
+    <div class="rhead"><b>${r.label}</b>${sw(r.id, S.sw[r.id], r.label, !S.sw.agents)}<span class="desc">${r.vendor} · <span class="mono">${r.model}</span></span></div>
+    <div class="rstate">${st}</div>
+    <dl class="kv"><div><dt>Dziś</dt><dd>${limit}</dd></div><div><dt>Sloty</dt><dd>${r.slots[0]} / ${r.slots[1]}</dd></div><div><dt>Dane do</dt><dd>${r.data}</dd></div></dl>
+    <p class="desc">${r.note}</p></div>`;
+}
+function runnersSection() {
+  return `<div class="box"><div class="swrow"><span class="lbl">Przebiegi agentów</span>${sw("agents", S.sw.agents, "Przebiegi agentów")}<p class="desc">Wyłączenie zatrzymuje nowe starty u wszystkich; trwające przebiegi kończą się normalnie.</p></div></div>
+    <div class="cards">${runners().map(runnerCard).join("")}</div>
+    <p class="desc">Kolejność auto: normal Codex → opencode → agy; internal Codex → agy. Dane private zostają u prowadzącego. <button class="lnk" data-act="toast" data-arg="Otwarto routing.yaml przy agent_run.auto_order">Zmień w routing.yaml</button></p>`;
+}
+function newSection() {
+  const f = S.flow;
+  const goal = "Dodaj eksport raportu strojenia do CSV z podglądem w UI i testami jednostek.";
+  const steps = ["Cel", "Plan: przejrzyj zadania i lead_items.md", "Uruchom partię", "Przegląd i scalanie"];
+  const cmd = f === "plan" ? "fk agent-plan @goal.md --project ../Crosscut --out tasks/export --planner auto"
+    : f === "auto" ? "fk agent-autopilot @goal.md --project ../Crosscut --work ../autopilot-work --max-fix-rounds 1"
+    : "fk agent-ask --task-file question.md --project ../Crosscut --runner codex --sensitivity internal";
+  const after = S.planStep >= 1 && f === "plan" ? `<div class="banner info">${ic("files")}<div><b>Plan gotowy: 6 zadań w 3 poziomach</b><p class="desc">lead_items.md zawiera 2 pytania do Ciebie (jednostki w nagłówku CSV, nazwa przycisku). Przejrzyj przed uruchomieniem.</p></div>
+      <div class="btns"><button class="btn sec sm" data-act="toast" data-arg="Otwarto tasks/export/plan.yaml">plan.yaml</button><button class="btn sec sm" data-act="toast" data-arg="Otwarto tasks/export/lead_items.md">lead_items.md</button><button class="btn sm" data-act="runBatch">${ic("play")}Uruchom partię</button></div></div>` : "";
+  return `<div class="box" style="padding:10px;display:grid;gap:10px">
+    <div class="pseg" role="group" aria-label="Rodzaj zadania">
+      <button aria-pressed="${f === "plan"}" data-act="flow" data-arg="plan">Plan i partia</button>
+      <button aria-pressed="${f === "auto"}" data-act="flow" data-arg="auto">Autopilot</button>
+      <button aria-pressed="${f === "ask"}" data-act="flow" data-arg="ask">Pytanie</button></div>
+    <p class="desc">${f === "plan" ? "Agent pisze zadania i plan; Ty je przeglądasz, uruchamiasz partię i scalasz gałęzie." : f === "auto" ? "Plan, przebiegi, recenzja innym dostawcą i jedna runda poprawek. Kończy raportem z proponowanymi poleceniami scalenia; sam nigdy nie scala." : "Jedno pytanie tylko do odczytu o folder projektu. Każda zmiana pliku jest cofana."}</p>
+    <div class="form">
+      <label class="f" for="n-goal">${f === "ask" ? "Pytanie" : "Cel"}<textarea id="n-goal">${f === "ask" ? "Gdzie w gateway są sprawdzane uprawnienia do zapisu i czy każda ścieżka zapisu przez nie przechodzi?" : goal}</textarea></label>
+      <div class="grid2"><label class="f" for="n-proj">Projekt<select id="n-proj"><option>../Crosscut</option><option>../RougherSim</option><option>. (ForemanKit)</option></select></label>
+      <label class="f" for="n-run">${f === "plan" ? "Planista" : "Wykonawca"}<select id="n-run"><option>auto (Codex → agy)</option><option>Codex</option><option>Antigravity</option><option>opencode (tylko normal)</option></select></label></div>
+      <fieldset><legend>Dane</legend><div class="radios">
+        <label><input type="radio" name="n-sens" id="n-normal"> normal: kod, dane publiczne lub zanonimizowane</label>
+        <label><input type="radio" name="n-sens" id="n-internal" checked> internal: dane procesowe (Codex, agy)</label>
+        <label class="dis"><input type="radio" name="n-sens" id="n-private" disabled> private: niedostępne, takie dane zostają u prowadzącego</label></div></fieldset>
+      ${f === "auto" ? `<label class="check"><input type="checkbox" id="n-planonly"> Tylko plan (zatrzymaj przed przebiegami)</label>` : ""}
+    </div>
+    ${f === "plan" ? `<ol class="steps">${steps.map((s, i) => `<li class="${i < S.planStep ? "done" : i === S.planStep ? "now" : ""}"><span>${s}</span></li>`).join("")}</ol>` : ""}
+    ${after}
+    <details class="cmd"><summary>Polecenie, które zostanie uruchomione w terminalu</summary><div class="cmdline"><code id="cmd-new">${esc(cmd)}</code><button class="iconbtn" data-act="copy" data-arg="cmd-new" aria-label="Kopiuj polecenie">${ic("copy")}</button></div></details>
+    <div class="btns"><button class="btn" data-act="startNew">${ic(f === "ask" ? "search" : "play")}${f === "plan" ? (S.planStep ? "Przygotuj plan ponownie" : "Przygotuj plan") : f === "auto" ? "Uruchom autopilota" : "Zadaj pytanie"}</button></div></div>`;
+}
+function historySection() {
+  if (isEmpty()) return `<div class="box empty"><b>Brak historii</b><span>Wskaźnik czystych scaleń pojawi się po pierwszych werdyktach. Oceniaj wykonawców po nim, nie po samym sprawdzeniu.</span></div>`;
+  const rate = (name, merged, all) => `<div class="rate"><span>${name}</span><div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((100 * merged) / all)}" aria-label="${name} czyste scalenia"><span style="width:${(100 * merged) / all}%"></span></div><span class="num">${Math.round((100 * merged) / all)}% · ${merged}/${all}</span></div>`;
+  return `<div class="box" style="padding:10px;display:grid;gap:8px"><b style="font-size:12.5px">Czyste scalenia (merged / wszystkie werdykty, 7 dni)</b><div class="rates">${rate("Codex", 9, 12)}${rate("opencode", 6, 7)}${rate("agy", 3, 5)}</div><p class="fine">Małe próbki: kolejność wykonawców to hipoteza do weryfikacji po tygodniu.</p></div>
+    <div class="box" style="padding:10px;display:grid;gap:6px"><b style="font-size:12.5px">Recenzje modeli</b>
+      <table class="ttable"><thead><tr><th>Zadanie</th><th>Recenzent</th><th class="r">wys.</th><th class="r">śr.</th><th class="r">nis.</th></tr></thead><tbody>
+      <tr><td class="mono">gateway-hook</td><td>agy</td><td class="r">0</td><td class="r">2</td><td class="r">1</td></tr>
+      <tr><td class="mono">csv-writer</td><td>Codex</td><td class="r">1</td><td class="r">0</td><td class="r">2</td></tr>
+      <tr><td class="mono">api</td><td>agy</td><td class="r">0</td><td class="r">0</td><td class="r">1</td></tr></tbody></table></div>
+    <div class="box" style="padding:10px;display:grid;gap:6px"><b style="font-size:12.5px">Ostatnie przebiegi</b>
+      <table class="ttable"><tbody>
+      <tr><td class="num">11:32</td><td class="mono">gateway-hook</td><td>Codex</td><td>${pill("ok", "check", "zal.")}</td><td class="r">19 s</td></tr>
+      <tr><td class="num">11:05</td><td class="mono">ui-strings</td><td>agy</td><td>${pill("ok", "check", "zal.")}</td><td class="r">611 s</td></tr>
+      <tr><td class="num">10:51</td><td class="mono">tests-export</td><td>opencode</td><td>${pill("err", "x", "nie")}</td><td class="r">77 s</td></tr>
+      <tr><td class="num">10:31</td><td class="mono">csv-writer</td><td>opencode</td><td>${pill("ok", "check", "zal.")}</td><td class="r">64 s</td></tr>
+      <tr><td class="num">10:14</td><td class="mono">api</td><td>Codex</td><td>${pill("ok", "check", "zal.")}</td><td class="r">21 s</td></tr></tbody></table></div>`;
+}
+function scrAgents() {
+  const subs = [["batch", "Partia"], ["runners", "Wykonawcy"], ["new", "Nowe"], ["history", "Historia"]];
+  const on = (k) => (S.agentsSub === k ? " on" : "");
+  return `<div class="subs span2" style="display:contents">
+    <div class="subnav span2"><div class="pseg" role="tablist" aria-label="Agenci">${subs.map(([k, l]) => `<button role="tab" aria-selected="${S.agentsSub === k}" data-act="sub" data-arg="${k}">${l}</button>`).join("")}</div></div>
+    <section class="sec sub span2${on("batch")}"><h3 class="sec-h">Bieżąca partia</h3>${batchSection()}</section>
+    <section class="sec sub${on("runners")}"><h3 class="sec-h">Wykonawcy</h3>${runnersSection()}</section>
+    <section class="sec sub${on("new")}" id="sec-new"><h3 class="sec-h">Nowe zadanie</h3>${newSection()}</section>
+    <section class="sec sub span2${on("history")}"><h3 class="sec-h">Historia</h3><div style="display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">${historySection()}</div></section></div>`;
+}
+
+/* ---------- screen: nodes ---------- */
+function nodeCard(n) {
+  const st = n.st === "ok" ? pill("ok", "check", n.stText) : n.st === "warn" ? pill("warn", "warn", n.stText) : pill("err", "x", n.stText);
+  const mode = S.nodeMode[n.id];
+  const tri = `<span class="tri" role="group" aria-label="Użycie węzła ${n.name}">${[["auto", "Auto"], ["on", "Wł."], ["off", "Wył."]].map(([k, l]) => `<button aria-pressed="${mode === k}" data-act="nodeMode" data-arg="${n.id}:${k}">${l}</button>`).join("")}</span>`;
+  const kaggleForm = n.id === "kaggle" && isErr() ? `<div class="banner warn">${ic("warn")}<div><b>Sesja notatnika prawdopodobnie wygasła</b><p class="desc">Każda sesja Kaggle ma nowy adres i klucz. Wklej oba z wyjścia notatnika.</p></div></div>
+      <div class="form"><label class="f" for="k-url">Adres<input type="url" id="k-url" placeholder="https://nazwa.trycloudflare.com"></label><label class="f" for="k-key">Klucz<input type="password" id="k-key" placeholder="pusty = zostaw zapisany" autocomplete="off"></label>
+      <div class="btns"><button class="btn sm" data-act="toast" data-arg="Zapisano w .env; router użyje go przy następnym wywołaniu">Zapisz</button><button class="btn sec sm" data-act="toast" data-arg="Kaggle: osiągalny, 54 tok/s">Testuj</button></div></div>` : "";
+  return `<div class="box rcard"><div class="rhead"><b>${n.name} <span class="muted" style="font-weight:400">(${n.host})</span></b>${tri}<span class="desc">${n.tags.join(" · ")} · ${n.hw}</span></div>
+    <div class="rstate">${st}<button class="btn sec sm" data-act="toast" data-arg="${n.name}: ${n.st === "err" ? "brak odpowiedzi (timeout 3 s). Sprawdź, czy serwer działa i zaporę na tamtym komputerze." : "osiągalny, klucz laboratorium zgodny, krótka generacja " + n.speed}">Testuj</button></div>
+    <dl class="kv"><div><dt>Dane do</dt><dd>${n.accept}</dd></div><div><dt>Priorytet</dt><dd>${n.prio} <span class="muted">(1 = najważniejszy)</span></dd></div><div><dt>Szybkość</dt><dd>${n.speed}</dd></div></dl>
+    <p class="desc">Szybkość ${n.speedSrc}.</p>${kaggleForm}</div>`;
+}
+function pairSection() {
+  const fw = isErr() ? pill("warn", "warn", "Zapora: port 47823 zamknięty") : pill("ok", "check", "Zapora: port 47823 otwarty (sieć prywatna)");
+  let body = `<div class="btns"><button class="btn sec" data-act="pair" data-arg="host">${ic("plus")}Dodaj inny komputer</button><button class="btn sec" data-act="pair" data-arg="find">${ic("search")}Dołącz ten komputer</button></div>
+    <p class="desc">Parowanie przekazuje klucz laboratorium bez kopiowania plików. Działa w tej samej sieci lokalnej.</p>`;
+  if (S.pair === "host") body = `<p class="desc">Na drugim komputerze otwórz ForemanKit › Węzły › Dołącz ten komputer i wpisz kod:</p>
+    <div class="code6" aria-label="Kod parowania K 7 Q 4 M X">K7Q-4MX</div><p class="desc">${ic("clock")} Wygasa za 4:51 · czekam na połączenie…</p>
+    <div class="btns"><button class="btn sec sm" data-act="pair" data-arg="">Anuluj</button></div>`;
+  if (S.pair === "find") body = `<p class="desc">Znalezione w sieci lokalnej:</p><ul class="inbox box">
+    <li class="k-ready">${ic("server")}<span class="t">firefly <span class="muted mono" style="font-weight:400">192.168.1.23</span></span><span class="s">pokazuje kod parowania</span><span class="a"><button class="btn sm" data-act="pair" data-arg="join">Dołącz…</button></span></li></ul>
+    <div class="btns"><button class="btn sec sm" data-act="pair" data-arg="find">Szukaj ponownie</button><button class="btn sec sm" data-act="pair" data-arg="">Anuluj</button></div>`;
+  if (S.pair === "join") body = `<div class="form"><label class="f" for="p-code">Kod z ekranu firefly<input type="text" id="p-code" class="mono" placeholder="np. K7Q-4MX" autocomplete="off" value="${esc(S.joinCode)}" data-change="joinCode"></label>
+    <div class="btns"><button class="btn" data-act="join">Dołącz do laboratorium</button><button class="btn sec" data-act="pair" data-arg="">Anuluj</button></div></div>`;
+  if (S.pair === "replace") body = `<div class="banner err" role="alert">${ic("lock")}<div><b>Ten komputer ma już inny klucz laboratorium</b><p class="desc">Zastąpienie odłączy go od obecnego laboratorium (legion, kaggle). Rób to tylko, jeśli firefly należy do laboratorium, do którego chcesz dołączyć.</p></div>
+    <div class="btns"><button class="btn danger solid sm" data-act="replaceKey">Zastąp klucz</button><button class="btn sec sm" data-act="pair" data-arg="">Zostaw obecny</button></div></div>`;
+  return `<div class="box" style="padding:10px;display:grid;gap:8px"><div class="rstate">${fw}${isErr() ? `<button class="btn sec sm" data-act="toast" data-arg="Windows zapyta o uprawnienia administratora">Otwórz port</button>` : ""}</div>${body}</div>`;
+}
+function scrNodes() {
+  const srvOn = !isEmpty();
+  const role = S.role;
+  const gpu = srvOn ? `<svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none" role="img" aria-label="Obciążenie GPU w ostatnich 10 minutach, teraz 68%">
+      <polyline fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke" points="0,30 20,28 40,12 60,10 80,14 100,26 120,29 140,9 160,8 180,12 200,11"/>
+      <circle cx="200" cy="11" r="2.5" fill="var(--accent)"/></svg><p class="desc num">GPU 68% · VRAM 6,9 / 8 GB · 10 min</p>` : "";
+  return `<section class="sec"><h3 class="sec-h">Ten komputer</h3><div class="box rcard">
+      <div class="rhead"><b>legion <span class="muted" style="font-weight:400">(Neuron)</span></b><span></span><span class="desc">RTX 3070 8 GB · llama-server</span></div>
+      <div class="rstate">${srvOn ? pill("ok", "check", "Serwer działa") : pill("mute", "x", "Serwer nie działa")}<span class="desc mono">${srvOn ? "Qwen3-Coder-30B-A3B Q4_K_M · ctx 65 536" : "wybierz model"}</span></div>
+      ${gpu}
+      <div class="form"><label class="f" for="srv-model">Model<select id="srv-model"><option>Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf · 31 tok/s</option><option>gpt-oss-20b-MXFP4.gguf · 44 tok/s</option><option>Qwen3-8B-Q6_K.gguf · 58 tok/s</option></select></label></div>
+      <div class="btns">${srvOn ? `<button class="btn sec sm" data-act="toast" data-arg="Serwer zatrzymany">Zatrzymaj</button><button class="btn sec sm" data-act="toast" data-arg="Uruchomiono w terminalu: llama/start-llama.cmd z nowym modelem">Uruchom z tym modelem</button>` : `<button class="btn sm" data-act="toast" data-arg="Uruchomiono w terminalu: llama/start-llama.cmd">${ic("play")}Uruchom serwer</button>`}</div>
+      <fieldset><legend>Rola serwera</legend><div class="pseg" role="group" aria-label="Rola serwera">${[["orchestrator", "Orkiestrator"], ["worker", "Pracownik"], ["both", "Oba"]].map(([k, l]) => `<button aria-pressed="${role === k}" data-act="role" data-arg="${k}">${l}</button>`).join("")}</div></fieldset>
+      <div class="swrow" style="padding:4px 0;border:0"><span class="lbl">Udostępniaj laboratorium</span>${sw("share", S.sw.share, "Udostępniaj laboratorium")}<p class="desc">Inne komputery mogą używać tego serwera (wymaga klucza laboratorium).</p></div>
+    </div></section>
+    <section class="sec"><h3 class="sec-h">Parowanie</h3>${pairSection()}</section>
+    <section class="sec span2"><h3 class="sec-h">Laboratorium <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${isEmpty() ? "tylko ten komputer" : "3 węzły · router wybiera najszybszy dopuszczony"}</span></h3>
+      ${isEmpty() ? `<div class="box empty"><b>Brak innych komputerów</b><span>Laboratorium działa też z jednym. Dodaj drugi komputer, żeby dzielić modele i trzymać dane prywatne na własnym sprzęcie.</span><div class="btns"><button class="btn sec" data-act="pair" data-arg="host">Dodaj inny komputer</button></div></div>`
+        : `<div class="cards" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">${NODES().filter((n) => !n.me).map(nodeCard).join("")}</div>`}
+      <details class="more box"><summary>Dodaj węzeł ręcznie (adres URL)</summary><div class="form">
+        <div class="grid2"><label class="f" for="w-name">Nazwa<input type="text" id="w-name" placeholder="garaz"></label><label class="f" for="w-url">URL<input type="url" id="w-url" placeholder="http://192.168.1.50:8080"></label>
+        <label class="f" for="w-acc">Dane do<select id="w-acc"><option>normal</option><option selected>internal</option><option>private</option></select></label><label class="f" for="w-pr">Priorytet<input type="number" id="w-pr" value="10" min="1" max="99"></label></div>
+        <div class="btns"><button class="btn sm" data-act="toast" data-arg="Węzeł zapisany w nodes.yaml">Zapisz węzeł</button></div></div></details></section>`;
+}
+
+/* ---------- screen: budget & usage ---------- */
+function capRow(label, spent, cap, id) {
+  const p = cap ? Math.min(100, Math.round((100 * spent) / cap)) : 0;
+  return `<div class="mrow"><div class="mtop"><span>${label}</span><span class="num">${usd(spent)} / ${cap ? usd(cap) : `<span class="muted">bez limitu</span>`}</span></div>
+    <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="${label}"><span class="${lvl(p)}" style="width:${p}%"></span></div>
+    ${p >= 90 ? `<span class="msub" style="color:var(--warn)">Po przekroczeniu płatne wywołania zostaną pominięte; darmowe i lokalne działają dalej.</span>` : ""}</div>`;
+}
+function scrBudget() {
+  const e = isEmpty(), x = isErr();
+  const day = e ? 0 : x ? 0.94 : 0.14, month = e ? 0 : x ? 4.62 : 3.82;
+  const week = e ? [0, 0, 0, 0, 0, 0, 0] : [0.04, 0.27, 0.31, 0.18, 0.22, 0.09, day];
+  const days = ["nd 1", "pn 2", "wt 3", "śr 4", "cz 5", "pt 6", "so 7"];
+  const max = 0.35, H = 70, top = 16, w = 280, bw = 26, gap = (w - 7 * bw) / 8;
+  const bars = week.map((v, i) => { const h = Math.max(1, (v / max) * H), xx = gap + i * (bw + gap), y = top + H - h;
+    return `<rect x="${xx}" y="${y}" width="${bw}" height="${h}" rx="2" fill="${i === 6 ? "var(--accent)" : "var(--bar)"}"/><text x="${xx + bw / 2}" y="${y - 4}" text-anchor="middle" class="v">${v.toFixed(2).replace(".", ",")}</text><text x="${xx + bw / 2}" y="${top + H + 14}" text-anchor="middle">${days[i]}</text>`; }).join("");
+  const chart = `<svg class="chart" viewBox="0 0 ${w} ${top + H + 20}" role="img" aria-label="Koszt delegacji w ostatnich 7 dniach, razem ${usd(week.reduce((a, b) => a + b, 0))}"><line x1="0" x2="${w}" y1="${top + H}" y2="${top + H}" stroke="var(--line2)"/>${bars}</svg>`;
+  const ctx = S.orch === "claude"
+    ? `<p class="desc">Pasek wypełnienia okna pojawia się, gdy Claude Code prowadzi model lokalny lub Kaggle. Teraz orkiestratorem jest Claude.</p>`
+    : `<div class="mrow"><div class="mtop"><span>Qwen3-Coder · legion</span><b class="num">63%</b></div><div class="meter" role="meter" aria-valuenow="63" aria-valuemin="0" aria-valuemax="100" aria-label="Okno kontekstu"><span style="width:63%"></span></div><span class="msub num">41 200 / 65 536 tokenów · od 85% warto zacząć nową sesję</span></div>`;
+  const pass = [["bulk_code", 36, 78, 94], ["quick", 58, 91, 97], ["data_script", 14, 71, 86], ["summarize", 22, 95, 100], ["hard_code", 9, 56, 78]];
+  return `<section class="sec"><h3 class="sec-h">Limit Claude</h3>${usageBlock(true)}<p class="desc">Kreska na pasku to znacznik startu. Ostatnie 3 sesje: 14,2 delegacji na 100 żądań, 2 odczyty wyników .agent-out.</p></section>
+    <section class="sec"><h3 class="sec-h">Okno kontekstu modelu lokalnego</h3><div class="box" style="padding:10px">${ctx}</div></section>
+    <section class="sec"><h3 class="sec-h">Wydatki i limity</h3><div class="box" style="padding:10px;display:grid;gap:12px">
+      <b style="font-size:12.5px">Delegacja (pomocnicy)</b>${capRow("Dziś", day, 1, "dd")}${capRow("Ten miesiąc", month, 10, "dm")}
+      <b style="font-size:12.5px">Orkiestrator zewnętrzny</b>${capRow("Dziś", 0, null, "od")}${capRow("Ten miesiąc", e ? 0 : 0.61, null, "om")}
+      <details class="more" style="margin:0 -10px -10px"><summary>Zmień limity</summary><div class="form"><div class="grid2">
+        <label class="f" for="c-dd">Delegacja dziennie (USD)<input type="number" id="c-dd" value="1.00" step="0.1" min="0"></label><label class="f" for="c-dm">Delegacja miesięcznie (USD)<input type="number" id="c-dm" value="10.00" step="1" min="0"></label>
+        <label class="f" for="c-od">Orkiestrator dziennie<input type="number" id="c-od" placeholder="bez limitu" step="0.1" min="0"></label><label class="f" for="c-om">Orkiestrator miesięcznie<input type="number" id="c-om" placeholder="bez limitu" step="1" min="0"></label></div>
+        <p class="fine">Pojedyncze wywołanie droższe niż 0,10 USD jest i tak odrzucane bez zgody (allow_cost).</p>
+        <div class="btns"><button class="btn sm" data-act="toast" data-arg="Limity zapisane w routing.yaml">Zapisz limity</button></div></div></details></div></section>
+    ${runnerLimitsSection()}
+    <section class="sec"><h3 class="sec-h">Koszt delegacji, 7 dni</h3><div class="box" style="padding:10px">${chart}</div></section>
+    <section class="sec"><h3 class="sec-h">Dziś według celu</h3><div class="box" style="padding:6px 10px">${e ? `<p class="desc" style="padding:6px 0">Brak wywołań.</p>` : `<table class="ttable"><thead><tr><th>Cel</th><th class="r">wywołań</th><th class="r">koszt</th></tr></thead><tbody>
+      <tr><td class="mono">deepseek:flash</td><td class="r">11</td><td class="r">${usd(x ? 0.71 : 0.086)}</td></tr><tr><td class="mono">gemini:flash</td><td class="r">3</td><td class="r">${usd(x ? 0.23 : 0.051)}</td></tr>
+      <tr><td class="mono">llm@legion</td><td class="r">6</td><td class="r">${usd(0)}</td></tr><tr><td class="mono">llm@firefly</td><td class="r">1</td><td class="r">${usd(0)}</td></tr><tr><td class="mono">groq</td><td class="r">2</td><td class="r">${usd(0)}</td></tr></tbody></table>
+      <p class="desc" style="padding:4px 0">Te same zadania na Sonnet: ~${usd(x ? 3.4 : 1.92)}</p>`}</div></section>
+    <section class="sec"><h3 class="sec-h">Skuteczność pomocników, 7 dni</h3><div class="box" style="padding:10px;display:grid;gap:8px">
+      <div class="legend"><span><i style="background:var(--accent)"></i>pass@1</span><span><i style="background:var(--bar)"></i>pass@3</span></div>
+      <div class="rates">${pass.map(([k, n, p1, p3]) => `<div class="rate"><span class="mono" style="font-size:11.5px">${k}</span><div class="bar2" role="img" aria-label="${k}: pass@1 ${p1}%, pass@3 ${p3}%"><span class="p3" style="width:${p3}%"></span><span class="p1" style="width:${p1}%"></span></div><span class="num">${p1}% / ${p3}%</span></div>`).join("")}</div>
+      <p class="fine">n = 36, 58, 14, 22, 9 zadań. Wartości poniżej 10 zadań traktuj ostrożnie.</p></div></section>
+    <section class="sec"><details class="more box"><summary>Ceny teraz</summary><div><table class="ttable"><thead><tr><th>Model</th><th class="r">wejście / 1M</th><th class="r">wyjście / 1M</th></tr></thead><tbody>
+      <tr><td class="mono">deepseek:flash</td><td class="r">0,07</td><td class="r">0,28</td></tr><tr><td class="mono">gemini:flash</td><td class="r">0,30</td><td class="r">2,50</td></tr><tr><td class="mono">deepseek:pro</td><td class="r">0,55</td><td class="r">2,19</td></tr></tbody></table><p class="fine">USD, odczyt z dostawców 07.11 08:00. Ceny przykładowe w makiecie.</p></div></details></section>`;
+}
+
+/* ---------- screen: settings ---------- */
+function scrSettings() {
+  const src = [["deepseek", "DeepSeek", "płatny · normal (uczy się na danych)"], ["gemini", "Gemini", "płatny · do internal"], ["free", "Darmowe chmury", "Groq, OpenRouter, Mistral · tylko normal"],
+               ["local", "Modele lokalne", "węzły laboratorium · do private"], ["agysrc", "Antigravity", "subskrypcja Google AI Pro · do internal · domyślnie wył."]];
+  const orchOpt = (k, l, d) => `<label class="opt"><input type="radio" name="orch" id="o-${k}" value="${k}" data-change="orch"${(S.orchPending || S.orch) === k ? " checked" : ""}><b>${l}</b><span class="desc">${d}</span></label>`;
+  const pend = S.orchPending ? `<div class="banner warn" style="margin:0 10px 10px">${ic("refresh")}<div><b>Przełączenie przeładuje okno VS Code</b><p class="desc">${S.orchPending === "external" ? "Kroki: router włączony, rola serwera: pracownik, tryb bezpośredni wyłączony. Rozmowa Claude Code zacznie się od nowa." : "Kroki: router wyłączony, model z powrotem na Twój domyślny. Rozmowa Claude Code zacznie się od nowa."}</p></div>
+      <div class="btns"><button class="btn sm" data-act="orchGo">Przełącz i przeładuj</button><button class="btn sec sm" data-act="orchCancel">Anuluj</button></div></div>` : "";
+  const nightDis = S.orch === "claude";
+  return `<section class="sec"><h3 class="sec-h">Kto prowadzi Claude Code</h3><div class="box">
+      ${orchOpt("claude", "Claude (subskrypcja)", "Prosto do Anthropic. Router nieużywany.")}
+      ${orchOpt("external", "Zewnętrzny przez router", "Wybór modelu dostaje DeepSeek i Gemini; model lokalny jako „Sonnet 5”, Kaggle przez /model fm-kaggle. Klucze w .env.")}
+      ${pend}
+      <div class="grid2" style="padding:0 10px 10px"><label class="f desc" for="e-ds">Model DeepSeek<select id="e-ds"><option>auto (flash, pro po błędach)</option><option>flash</option><option>pro</option></select></label>
+      <label class="f desc" for="e-gm">Model Gemini<select id="e-gm"><option>auto (flash, pro po błędach)</option><option>flash</option><option>pro</option></select></label></div></div></section>
+    <section class="sec"><h3 class="sec-h">Pomocnicy (delegacja)</h3><div class="box">
+      <div class="swrow"><span class="lbl">Delegacja</span>${sw("deleg", S.sw.deleg, "Delegacja")}<p class="desc">Wyłączona = wszystko robi orkiestrator.</p></div>
+      ${src.map(([k, l, d]) => `<div class="swrow"><span class="lbl" style="font-weight:400">${l}</span>${sw(k, S.sw[k], l, !S.sw.deleg)}<p class="desc">${d}</p></div>`).join("")}
+      <div class="swrow" style="grid-template-columns:1fr"><span class="lbl">Nadzorca zadań bulk_code</span>
+        <div class="pseg" role="group" aria-label="Nadzorca">${[["haiku", "Haiku"], ["agy", "Antigravity"], ["auto", "Auto"]].map(([k, l]) => `<button aria-pressed="${S.supervisor === k}" data-act="sup" data-arg="${k}">${l}</button>`).join("")}</div>
+        <p class="desc">Auto: Antigravity dla zadań wieloplikowych i z dużą liczbą testów, Haiku dla reszty.</p></div></div></section>
+    <section class="sec"><h3 class="sec-h">Folder i dane</h3><div class="box" style="padding:10px;display:grid;gap:6px">
+      <div class="rstate">${pill("info", "shield", "internal")}<span class="desc">Crosscut, z pliku .foremankit/sensitivity</span></div>
+      <p class="desc">Określa, które modele mogą czytać pliki tego folderu. Deklarujesz to tylko Ty.</p>
+      ${S.sensPending ? `<div class="radios"><label><input type="radio" name="sens" id="s-n"> normal</label><label><input type="radio" name="sens" id="s-i" checked> internal</label><label><input type="radio" name="sens" id="s-p"> private (tylko węzły z accept: private)</label></div><div class="btns"><button class="btn sm" data-act="sensSave">Zapisz</button><button class="btn sec sm" data-act="sens">Anuluj</button></div>` : `<div class="btns"><button class="btn sec sm" data-act="sens">Zmień poziom…</button></div>`}</div></section>
+    <section class="sec"><h3 class="sec-h">Nocny przebieg</h3><div class="box">
+      <div class="swrow"><span class="lbl">Pracuj bez nadzoru</span>${sw("night", S.sw.night, "Nocny przebieg", nightDis)}<p class="desc">${nightDis ? "Niedostępne: działa tylko, gdy główną pętlę prowadzi model lokalny lub Kaggle." : "Po końcu tury hak Stop każe kontynuować plan, aż pojawi się plik DONE, minie czas lub limit kontynuacji."}</p></div>
+      <div class="grid2" style="padding:0 10px 10px"><label class="f desc" for="nt-h">Godzin<input type="number" id="nt-h" value="8" min="0.5" step="0.5"${nightDis ? " disabled" : ""}></label><label class="f desc" for="nt-m">Maks. kontynuacji<input type="number" id="nt-m" value="20" min="1"${nightDis ? " disabled" : ""}></label></div></div></section>
+    <section class="sec"><h3 class="sec-h">Rzadziej</h3><div class="box">
+      <details class="more" style="border-top:0"><summary>Model lokalny: parametry</summary><div class="form"><div class="grid2">
+        <label class="f" for="p-ctx">Kontekst<input type="number" id="p-ctx" value="65536" step="1024"></label><label class="f" for="p-moe">Eksperci na CPU (ncmoe)<input type="number" id="p-moe" value="18"></label>
+        <label class="f" for="p-thr">Wątki<input type="number" id="p-thr" value="8"></label><label class="f" for="p-kv">Pamięć KV<select id="p-kv"><option>domyślna</option><option>f16</option><option selected>q8_0</option><option>q4_0</option></select></label>
+        <label class="f" for="p-tb">Budżet myślenia<input type="number" id="p-tb" value="4096"></label><label class="f" for="p-t">Temperatura<input type="number" id="p-t" value="0.6" step="0.1"></label></div>
+        <fieldset><legend>Myśli przy poziomie wysiłku</legend><div class="btns">${["low", "medium", "high", "xhigh", "max"].map((l, i) => `<label class="check"><input type="checkbox" id="th-${l}"${i >= 2 ? " checked" : ""}> ${l}</label>`).join("")}</div></fieldset>
+        <p class="fine">Puste pole = domyślna wartość startera. Działa od następnego startu serwera. Strojenie nadpisuje kontekst, ncmoe i wątki.</p>
+        <div class="btns"><button class="btn sm" data-act="toast" data-arg="Zapisano w llama/profiles.json">Zapisz w profilu</button><button class="btn sec sm" data-act="toast" data-arg="Strojenie uruchomione w terminalu (ok. 6 min)">Dostrój model</button></div></div></details>
+      <details class="more"><summary>Profil i język</summary><div class="form"><div class="grid2">
+        <label class="f" for="pr">Profil<select id="pr"><option>home</option><option>work</option></select></label><label class="f" for="lang">Język panelu<select id="lang"><option>Polski</option><option>English</option></select></label></div></div></details>
+      <details class="more"><summary>Diagnostyka i pliki</summary><div>
+        <div class="rstate">${isErr() ? pill("err", "x", "Router nie działa") : pill("ok", "check", "Router działa · :8765")}<button class="btn sec sm" data-act="toast" data-arg="Pytanie o potwierdzenie: tryb bezpośredni przeładuje okno VS Code">Tryb bezpośredni…</button></div>
+        <p class="desc"><button class="lnk" data-act="toast" data-arg="Otwarto routing.yaml">routing.yaml</button> · <button class="lnk" data-act="toast" data-arg="Otwarto nodes.yaml">nodes.yaml</button> · <button class="lnk" data-act="toast" data-arg="Otwarto orchestrator.yaml">orchestrator.yaml</button> · <button class="lnk" data-act="toast" data-arg="Otwarto profiles.json">profiles.json</button> · <button class="lnk" data-act="toast" data-arg="Otwarto router.log">router.log</button> · <button class="lnk" data-act="toast" data-arg="Otwarto calls.jsonl">calls.jsonl</button></p>
+        <p class="desc">Problemy konfiguracji: ${S.fixed || isErr() ? "brak" : `1 (gemini: model zniknął z /models) <button class="lnk" data-act="fixModel">Zamień model</button>`}</p></div></details>
+    </div></section>`;
+}
+
+const SCREENS = { overview: scrOverview, agents: scrAgents, nodes: scrNodes, budget: scrBudget, settings: scrSettings };
+
+/* ---------- window chrome ---------- */
+const YAML = `tasks:
+  - id: api
+    task_file: tasks/api.md
+    scope: ["crosscut/export/api*"]
+    check: "python -m pytest tests/test_export_api.py -q"
+  - id: csv-writer
+    task_file: tasks/csv-writer.md
+    scope: ["crosscut/export/csv*"]
+    check: "python -m pytest tests/test_csv.py -q"
+    runner: opencode
+    depends_on: [api]
+  - id: gateway-hook
+    task_file: tasks/gateway-hook.md
+    scope: ["gateway/hooks.py", "gateway/policy_check.py",
+            "tests/test_hooks.py", "docs/gateway.md"]
+    check: "python -m pytest tests/test_hooks.py -q"
+    runner: codex
+    sensitivity: internal
+    depends_on: [api]
+  - id: docs
+    task_file: tasks/docs.md
+    scope: ["docs/export*"]
+    check: "python -m ruff check docs"
+    runner: codex
+    sensitivity: internal
+    depends_on: [csv-writer]`;
+function yamlHtml() {
+  return YAML.split("\n").map((l, i) => `<span class="ln">${i + 1}</span>` + esc(l).replace(/^(\s*-?\s*)([a-z_]+):/, '$1<span class="k">$2</span>:').replace(/(&quot;[^&]*&quot;)/g, '<span class="s">$1</span>')).join("\n");
+}
+function statusBar() {
+  const u = usage();
+  const n = inbox().filter((i) => i.k === "review" || i.k === "ready").length;
+  const lim = u && !u.error ? `Claude ${u.session}% · tydz. ${u.week}%` : u && u.error ? "Claude: brak odczytu" : "Claude: —";
+  const codex = runners()[0];
+  return `<div class="statusbar" role="group" aria-label="Pasek stanu VS Code (propozycja)"><button>${ic("branch")}main</button><span class="sp"></span>
+    <button data-act="go" data-arg="overview" title="ForemanKit: limit Claude"><svg class="ic" style="color:var(--brand)"><use href="#i-helmet"/></svg>${lim}</button>
+    ${n ? `<button data-act="go" data-arg="agents">${ic("merge")}${n} do scalenia</button>` : ""}
+    ${codex.state === "paused" ? `<button data-act="goRunners">${ic("pause")}Codex do ${codex.until}</button>` : ""}
+    ${isErr() ? `<button data-act="go" data-arg="overview" style="color:var(--err)">${ic("x")}router</button>` : ""}</div>`;
+}
+function activityBar() {
+  const n = attentionCount();
+  return `<nav class="abar" aria-label="Pasek aktywności VS Code"><span>${ic("files")}</span><span>${ic("search")}</span><span>${ic("branch")}</span><span>${ic("ext")}</span>
+    <span class="on" title="ForemanKit"><svg class="ic" style="color:var(--brand)"><use href="#i-helmet"/></svg>${n ? `<b class="badge">${n}</b>` : ""}</span></nav>`;
+}
+function gpuNow() { return isEmpty() ? null : { pct: isErr() ? 91 : 68, vram: isErr() ? [7.6, 8] : [6.9, 8] }; }
+function runnerLeft(r) {
+  if (r.id === "agy") return { txt: r.state === "master" || r.state === "off" ? "wył." : `dziś ${r.today}`, tag: "limit nieznany", known: false };
+  if (r.state === "paused") return { txt: `pauza do ${r.until}`, tag: "dostawca odmówił", known: true };
+  return { txt: `dziś ${r.today}`, tag: "limit dostawcy nieznany", known: false };
+}
+function vitals() {
+  const g = gpuNow();
+  const cls = !g ? "" : g.pct >= 90 ? "err" : g.pct >= 75 ? "warn" : "";
+  const gpu = g
+    ? `<span class="vg" role="group" aria-label="Lokalny GPU"><span>GPU</span><span class="meter" role="meter" aria-valuenow="${g.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Obciążenie GPU"><span class="${cls}" style="width:${g.pct}%"></span></span><b class="num">${g.pct}%</b><span class="num">VRAM ${String(g.vram[0]).replace(".", ",")}/${g.vram[1]} GB</span></span>`
+    : `<span class="vg" role="group" aria-label="Lokalny GPU"><span>GPU</span><span class="desc">serwer lokalny wyłączony</span></span>`;
+  const run = runners().map((r) => { const l = runnerLeft(r); return `<button data-act="go" data-arg="budget" aria-label="${r.label}: ${l.txt}, ${l.tag}">${r.label} <em>${l.txt}${l.known ? "" : " ?"}</em></button>`; }).join("");
+  return `<div class="vitals" aria-label="Stan stały: GPU i limity wykonawców">${gpu}<span class="vr">${run}</span></div>`;
+}
+function runnerLimitsSection() {
+  const rows = runners().map((r) => { const l = runnerLeft(r);
+    return `<div class="r1"><b>${r.label}</b><span>${l.txt} <span class="tag">${l.tag}</span></span><span class="desc" style="grid-column:1/-1">Dziś ${r.today} ${plural(r.today, "uruchomienie", "uruchomienia", "uruchomień")}${r.until && r.state === "paused" ? `, ponowienie ${r.until}` : ""}. ${r.id === "agy" ? "Plan Pro ma okno 5 h i limit tygodniowy wspólny z IDE i SDK; Google nie podaje pozostałej wartości." : r.id === "codex" ? "Codex CLI nie podaje pozostałego limitu ChatGPT; widzimy go dopiero, gdy dostawca odmówi (wtedy pauza do podanej godziny)." : "opencode nie podaje pozostałego limitu darmowych modeli; pauza pojawia się po odmowie dostawcy."}</span></div>`; }).join("");
+  return `<section class="sec"><h3 class="sec-h">Limity wykonawców</h3><div class="box rl" style="padding:10px">${rows}<p class="fine">Pokazujemy tylko to, co da się sprawdzić: licznik dzisiejszych uruchomień i pauzę po odmowie dostawcy. Liczby limitów planów nie są dostępne. „?” oznacza, że pozostałego limitu nie da się odczytać.</p></div></section>`;
+}
+function renderApp() {
+  const toast = S.toast ? `<div class="toast"><span>${S.toast.text}</span>${S.toast.undo ? `<button class="lnk" data-act="undo" data-arg="${S.toast.undo}">Cofnij</button>` : ""}</div>` : "";
+  return `<div class="app" id="app"><div class="shell"><div class="top">${appHead()}${tabs()}${vitals()}</div>
+    <main class="body" id="panel" role="tabpanel" aria-labelledby="tab-${S.screen}" tabindex="-1">${SCREENS[S.screen]()}</main></div>
+    <div class="toastwrap" aria-live="polite">${toast}</div></div>`;
+}
+function frameHtml() {
+  if (S.frame === "side") return `<div class="vsc side" style="--sbw:${S.width}px"><div class="vtitle">plan.yaml — Crosscut — Visual Studio Code</div>
+    <div class="vmain">${activityBar()}<section class="sidebar" aria-label="Panel boczny ForemanKit"><div class="sbhead"><span>FOREMANKIT</span><span class="tools">
+      <button class="iconbtn" data-act="frame" data-arg="wide" aria-label="Otwórz w karcie edytora" title="Otwórz w karcie edytora">${ic("out")}</button>
+      <button class="iconbtn" data-act="refresh" aria-label="Odśwież" title="Odśwież">${ic("refresh")}</button></span></div>${renderApp()}</section>
+      <div class="editor-fake" aria-hidden="true"><div class="etabs"><span class="etab on">${ic("files")}plan.yaml</span><span class="etab">${ic("files")}gateway-hook.md</span></div><pre class="yaml">${yamlHtml()}</pre></div></div>${statusBar()}</div>`;
+  return `<div class="vsc wide"><div class="vtitle">ForemanKit — Crosscut — Visual Studio Code</div>
+    <div class="vmain">${activityBar()}<section class="editor-real" aria-label="Karta edytora ForemanKit"><div class="etabs"><span class="etab">${ic("files")}plan.yaml</span><span class="etab on"><svg class="ic" style="color:var(--brand)"><use href="#i-helmet"/></svg>ForemanKit</span></div>${renderApp()}</section></div>${statusBar()}</div>`;
+}
+
+/* ---------- design notes per screen ---------- */
+const NOTES = {
+  overview: ["Pierwszy ekran odpowiada na trzy pytania: ile zostało limitu Claude, co czeka na moją decyzję, czy pomocnicy i agenci są włączeni.",
+    "„Czeka na Ciebie” zbiera gałęzie do scalenia, pauzy i problemy konfiguracji; każda pozycja ma jedną akcję. Pusta skrzynka mówi, co się w niej pojawi.",
+    "Stan zawsze ikoną i słowem (np. „pauza do 15:40”), nigdy samym kolorem.",
+    "Ta sama liczba spraw jest na plakietce ikony kasku i na pasku stanu VS Code, więc nie trzeba otwierać panelu.",
+    "Wyłączenie delegacji działa od razu i pokazuje „Cofnij” zamiast okna potwierdzenia."],
+  agents: ["Wąsko: cztery podsekcje (Partia, Wykonawcy, Nowe, Historia). Szeroko: wszystko na jednym ekranie.",
+    "Scalanie to jedyna akcja GUI, która zmienia repozytorium: arkusz pokazuje fakty, wymaga „Przeczytałem diff” przy WYMAGA RECENZJI i nazywa przycisk konkretnie.",
+    "Werdykt (czysto / po poprawce + blokery) jest częścią scalenia, więc wskaźnik czystych scaleń liczy się sam.",
+    "Push nie istnieje w GUI. Odrzucenie zostawia gałąź; usunięcie gałęzi to osobna decyzja.",
+    "Każda akcja agentów ma rozwijane równoważne polecenie fk, które można skopiować; uruchomienie idzie do widocznego terminala.",
+    "Dane private są widoczne jako opcja wyłączona z powodem, żeby było jasne, dlaczego ich nie ma."],
+  nodes: ["Rzadko używany ekran: ten komputer (serwer, model, rola), parowanie i lista węzłów.",
+    "Parowanie ma dwie jasne ścieżki: „Dodaj inny komputer” (pokazuje kod z odliczaniem) i „Dołącz ten komputer” (znajdź, wpisz kod).",
+    "Zastąpienie innego klucza laboratorium to akcja destrukcyjna: czerwone potwierdzenie z konsekwencją i bezpieczną opcją „Zostaw obecny”.",
+    "Każdy węzeł: Auto / Wł. / Wył., poziom danych, priorytet i skąd pochodzi szybkość (zmierzona czy nauczona).",
+    "Kaggle jest węzłem; po wygaśnięciu sesji formularz adresu i klucza pojawia się w jego karcie."],
+  budget: ["Limit Claude ze znacznikiem startu (kreska na pasku) i przyrostem w punktach od znacznika.",
+    "„Odczytaj (~9 s)” mówi, ile kosztuje odczyt; po świeżym odczycie panel podpowiada, że kolejny nic nie zmieni.",
+    "Wydatki dzielą się na delegację i orkiestrator zewnętrzny, każdy z limitem dziennym i miesięcznym; od 90% pasek ostrzega i mówi, co się stanie.",
+    "Wykres 7 dni w skali, wartości nad słupkami, dziś w kolorze akcentu.",
+    "Skuteczność pass@1 / pass@3 z liczebnością próbki, bo przy n < 10 łatwo o złe wnioski."],
+  settings: ["Grupy od najczęściej zmienianych: orkiestrator, pomocnicy, folder, nocny przebieg; reszta w zwiniętym „Rzadziej”.",
+    "Zmiana orkiestratora przeładowuje okno, więc najpierw pokazuje kroki i wymaga „Przełącz i przeładuj”.",
+    "Opisy pod kontrolkami zastępują dzisiejsze ikonki „?”.",
+    "Nocny przebieg jest widoczny, ale wyłączony z powodem, gdy orkiestratorem jest Claude.",
+    "Język panelu: polski domyślnie; wszystkie teksty w katalogu vscode.l10n, liczby mnogie wg reguł polskich."],
+};
+
+/* ---------- feature map ---------- */
+const FMAP = [
+  ["Limit Claude 5 h + tydzień, znacznik, przyrost", "Przegląd, Limity, pasek stanu", "d", "Agent runs › Claude usage"],
+  ["Gałęzie do przeglądu i scalenia (agent-merge, werdykt, blokery, --check)", "Agenci › Partia", "d", "brak (tylko CLI)"],
+  ["Recenzja innym dostawcą (agent-review), uwagi wg wagi", "Agenci › Partia, Historia", "d", "Model reviews (tylko lista)"],
+  ["Pauzy limitów wykonawców, „Spróbuj teraz”, Wznów partię (--resume)", "Przegląd, Agenci › Wykonawcy", "d", "Agent runs (Try now)"],
+  ["Główny przełącznik agentów + Codex / opencode / agy", "Przegląd, Agenci › Wykonawcy", "d", "Agent runs"],
+  ["Delegacja wł./wył.", "Przegląd, Ustawienia", "d", "Helpers"],
+  ["Koszt dziś, wg celu, odpowiednik Sonnet", "Przegląd, Limity", "d", "Costs (zwinięte)"],
+  ["Ostatnia aktywność (przebiegi, pauzy, scalenia)", "Przegląd", "d", "Recent runs"],
+  ["Nowy plan (agent-plan) i uruchomienie partii (agent-run-batch)", "Agenci › Nowe", "s", "brak (tylko CLI)"],
+  ["Autopilot (agent-autopilot, tylko plan, rundy poprawek)", "Agenci › Nowe", "s", "brak (tylko CLI)"],
+  ["Pytanie tylko do odczytu (agent-ask, agent-ask-batch)", "Agenci › Nowe", "s", "brak (tylko CLI)"],
+  ["Czyste scalenia wg wykonawcy, ostatnie przebiegi", "Agenci › Historia", "s", "Review verdicts (tekst)"],
+  ["Wydatki vs limity dzienne/miesięczne, edycja limitów", "Limity", "s", "Costs"],
+  ["pass@1 / pass@3 wg rodzaju zadania (stats)", "Limity", "s", "brak (tylko CLI)"],
+  ["Wypełnienie okna kontekstu modelu lokalnego", "Limity", "s", "nagłówek"],
+  ["Orkiestrator: Claude / zewnętrzny (presety), przeładowanie", "Ustawienia", "s", "Who orchestrates"],
+  ["Eskalacja modelu DeepSeek / Gemini (auto, flash, pro)", "Ustawienia", "s", "Who orchestrates"],
+  ["Źródła delegacji: DeepSeek, Gemini, darmowe, lokalne, agy", "Ustawienia", "s", "Helpers › Which helpers"],
+  ["Nadzorca bulk_code (Haiku / agy / auto)", "Ustawienia", "s", "Helpers"],
+  ["Problemy konfiguracji z naprawą (model zniknął z /models)", "Przegląd, Ustawienia › Diagnostyka", "s", "issues"],
+  ["Serwer lokalny: model, start/stop, GPU/VRAM", "Węzły › Ten komputer", "s", "Local model, wykres GPU"],
+  ["Poziom wrażliwości folderu (.foremankit/sensitivity)", "Ustawienia › Folder", "r", "tylko przy odmowie presetu"],
+  ["Nocny przebieg (godziny, maks. kontynuacji)", "Ustawienia", "r", "Night run"],
+  ["Węzły laboratorium: auto/wł./wył., test, poziom danych, priorytet", "Węzły", "r", "Advanced › Computers of the lab"],
+  ["Parowanie: kod, znajdź, dołącz, zastąp klucz, zapora", "Węzły › Parowanie", "r", "Advanced"],
+  ["Ręczne dodanie / usunięcie węzła", "Węzły", "r", "Advanced"],
+  ["Kaggle: adres, klucz, test", "Węzły › kaggle", "r", "Kaggle notebook"],
+  ["Rola serwera (orkiestrator/pracownik/oba), udostępnianie", "Węzły › Ten komputer", "r", "Manual controls, Advanced"],
+  ["Parametry modelu, strojenie, myślenie wg wysiłku", "Ustawienia › Rzadziej", "r", "Advanced"],
+  ["Ceny teraz", "Limity (zwinięte)", "r", "Prices now"],
+  ["Router wł./tryb bezpośredni, pliki konfiguracji, router.log, calls.jsonl", "Ustawienia › Diagnostyka", "r", "Manual controls"],
+  ["Profil (home/work), język panelu", "Ustawienia › Rzadziej", "r", "brak"],
+  ["Sesje: delegacji na 100 żądań, odczyty .agent-out", "Limity (jedna liczba)", "r", "brak (tylko CLI)"],
+  ["check, regress, models, review plików, delegate ręczny, kaggle estimate/push", "zostają w CLI", "c", "brak"],
+];
+const FREQ = { d: ["f-d", "codziennie"], s: ["f-s", "czasem"], r: ["f-r", "rzadko"], c: ["f-c", "tylko CLI"] };
+function renderMap() {
+  document.getElementById("fmap").innerHTML = `<thead><tr><th>Funkcja</th><th>Gdzie w nowym panelu</th><th>Częstość</th><th>Dziś w panelu</th></tr></thead><tbody>${FMAP.map(([f, w, q, n]) => `<tr><td>${f}</td><td>${w}</td><td><span class="freq ${FREQ[q][0]}">${FREQ[q][1]}</span></td><td class="muted">${n}</td></tr>`).join("")}</tbody>`;
+}
+
+/* ---------- proposal controls ---------- */
+function segCtrl(label, key, opts) {
+  return `<div class="ctrl"><span id="c-${key}">${label}</span><div class="seg" role="group" aria-labelledby="c-${key}">${opts.map(([v, l]) => `<button aria-pressed="${String(S[key]) === String(v)}" data-ctrl="${key}" data-val="${v}">${l}</button>`).join("")}</div></div>`;
+}
+function renderCtrls() {
+  document.getElementById("ctrls").innerHTML = segCtrl("Ramka", "frame", [["side", "Panel boczny"], ["wide", "Karta edytora"]])
+    + (S.frame === "side" ? segCtrl("Szerokość panelu", "width", [[300, "300"], [360, "360"], [450, "450 px"]]) : "")
+    + segCtrl("Motyw", "theme", [["system", "System"], ["light", "Jasny"], ["dark", "Ciemny"]])
+    + segCtrl("Scenariusz", "scenario", [["typical", "Typowy dzień"], ["empty", "Pierwsze uruchomienie"], ["errors", "Awarie"]]);
+}
+
+/* ---------- render ---------- */
+function render() {
+  const focusId = document.activeElement && document.activeElement.id;
+  const app = document.getElementById("app");
+  const scroll = app ? app.scrollTop : 0;
+  renderCtrls();
+  document.getElementById("stage").className = "mode-" + S.frame;
+  document.getElementById("stage").innerHTML = `<div class="stage-grid"><div style="min-width:0">${frameHtml()}</div>
+    <aside class="notes" aria-label="Uwagi projektowe"><h2>Uwagi do ekranu: ${T.tabs[S.screen]}</h2><ul>${NOTES[S.screen].map((n) => `<li>${n}</li>`).join("")}</ul></aside></div>`;
+  const a2 = document.getElementById("app");
+  if (a2) a2.scrollTop = scroll;
+  if (focusId) { const el = document.getElementById(focusId); if (el) el.focus({ preventScroll: true }); }
+}
+
+let toastTimer = 0;
+function toast(text, undo) {
+  S.toast = { text, undo };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { S.toast = null; render(); }, undo ? 8000 : 5000);
+}
+function go(screen) {
+  S.screen = screen;
+  const app = document.getElementById("app");
+  if (app) app.scrollTop = 0;
+  render();
+  const app2 = document.getElementById("app");
+  if (app2) app2.scrollTop = 0;
+}
+function openSheet(type, id) { S.sheet = { type, id }; S.reviewed = false; S.findings = false; S.verdict = "merged"; S.blockers = 0; S.screen = "agents"; S.agentsSub = "batch"; }
+
+const ACT = {
+  go: (a) => go(a),
+  refresh: () => toast("Odświeżono: router, wykonawcy, węzły, limity"),
+  toggle: (k) => {
+    S.sw[k] = !S.sw[k];
+    if (k === "deleg" && !S.sw.deleg) toast("Delegacja wyłączona: wszystko robi Claude.", "deleg");
+    else if (k === "agents" && !S.sw.agents) toast("Przebiegi agentów wyłączone: nowe zadania nie wystartują.", "agents");
+    else if (["codex", "opencode", "agy"].includes(k) && !S.sw[k]) toast(`${k === "agy" ? "Antigravity" : k === "codex" ? "Codex" : "opencode"} wyłączony; auto przejdzie do następnego wykonawcy.`, k);
+    else toast(k === "night" && S.sw.night ? "Nocny przebieg włączony do 03:40, najwyżej 20 kontynuacji" : S.sw[k] ? "Włączono" : "Wyłączono");
+  },
+  undo: (k) => { S.sw[k] = !S.sw[k]; toast("Cofnięto"); },
+  readUsage: () => {
+    S.usageBusy = true; render();
+    setTimeout(() => { S.usageBusy = false; S.usageFresh = true; toast("Limit odczytany: sesja 43%, tydzień 61%"); render(); }, 1600);
+    return true;
+  },
+  mark: () => { S.baseAt = "11:41"; toast("Znacznik ustawiony na 11:41"); },
+  probe: (r) => { S.probing[r] = true; toast("Codex: jeden przebieg sondujący teraz. Jeśli limit trwa, pauza wraca z kolejnym odstępem."); },
+  fixModel: () => { S.fixed = true; toast("gemini: model zamieniony na gemini-3.2-flash w providers.yaml"); },
+  goRunners: () => { S.agentsSub = "runners"; go("agents"); return true; },
+  goHistory: () => { S.agentsSub = "history"; go("agents"); return true; },
+  goNew: () => { S.agentsSub = "new"; go("agents"); return true; },
+  sub: (k) => { S.agentsSub = k; },
+  openMerge: (id) => openSheet("merge", id),
+  openReject: (id) => openSheet("reject", id),
+  closeSheet: () => { S.sheet = null; },
+  findings: () => { S.findings = !S.findings; },
+  doMerge: (id) => { S.done[id] = S.verdict === "merged" ? "merged" : "merged_after_fix"; S.sheet = null;
+    toast(`Scalono ${id} do main.${S.recheck ? " Sprawdzenie po scaleniu: zaliczone." : ""} Nic nie wypchnięto.`); },
+  doReject: (id) => { S.done[id] = "rejected"; S.sheet = null; toast(`Odrzucono ${id}. Gałąź zostaje.`); },
+  copy: (id, el) => {
+    const code = document.getElementById(id);
+    const done = () => { toast("Skopiowano polecenie"); render(); };
+    try { navigator.clipboard.writeText(code.textContent).then(done, () => selectText(code)); } catch (e) { selectText(code); }
+    return true;
+  },
+  flow: (f) => { S.flow = f; },
+  startNew: () => {
+    if (S.flow === "plan") { S.planStep = 1; toast("Plan gotowy w tasks/export (Codex, 48 s)"); }
+    else if (S.flow === "auto") toast("Autopilot uruchomiony w terminalu; raport: ../autopilot-work/autopilot-report.md");
+    else toast("Pytanie wysłane do Codex; odpowiedź pojawi się w Historii");
+  },
+  runBatch: () => { S.planStep = 3; toast("Partia uruchomiona: 6 zadań, poziom 1 z 3"); },
+  pair: (p) => { S.pair = p || null; },
+  join: () => { if (isErr()) S.pair = "replace"; else { S.pair = null; toast("Dołączono do laboratorium firefly. Klucz zapisany w .env."); } },
+  replaceKey: () => { S.pair = null; toast("Klucz zastąpiony. Ten komputer należy teraz do laboratorium firefly."); },
+  nodeMode: (a) => { const [n, m] = a.split(":"); S.nodeMode[n] = m; toast(`${n}: ${m === "auto" ? "auto (router decyduje)" : m === "on" ? "zawsze używany" : "pomijany"}`); },
+  role: (r) => { S.role = r; toast("Rola serwera: " + { orchestrator: "orkiestrator", worker: "pracownik", both: "oba" }[r]); },
+  sup: (v) => { S.supervisor = v; },
+  orchGo: () => { S.orch = S.orchPending; S.orchPending = null; toast("Przełączono. W VS Code okno przeładuje się teraz."); },
+  orchCancel: () => { S.orchPending = null; },
+  sens: () => { S.sensPending = !S.sensPending; },
+  sensSave: () => { S.sensPending = false; toast("Zapisano poziom w .foremankit/sensitivity"); },
+  frame: (f) => { S.frame = f; },
+};
+function selectText(el) { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+
+document.addEventListener("click", (e) => {
+  const c = e.target.closest("[data-ctrl]");
+  if (c) {
+    const k = c.dataset.ctrl, v = c.dataset.val;
+    S[k] = k === "width" ? Number(v) : v;
+    if (k === "theme") { if (v === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", v); }
+    if (k === "scenario") { S.done = {}; S.probing = {}; S.usageFresh = false; S.fixed = false; S.pair = null; S.planStep = 0; S.sheet = v === "empty" ? null : { type: "merge", id: v === "errors" ? "ui-strings" : "gateway-hook" }; S.reviewed = false; }
+    render(); return;
+  }
+  const el = e.target.closest("[data-act]");
+  if (!el || el.disabled) return;
+  const fn = ACT[el.dataset.act];
+  if (!fn) return;
+  const handled = fn(el.dataset.arg, el, e);
+  if (!handled) render();
+});
+document.addEventListener("change", (e) => {
+  const el = e.target.closest("[data-change]");
+  if (!el) return;
+  const k = el.dataset.change;
+  if (k === "reviewed") S.reviewed = el.checked;
+  if (k === "recheck") S.recheck = el.checked;
+  if (k === "verdict") S.verdict = el.value;
+  if (k === "blockers") S.blockers = Math.max(0, Number(el.value) || 0);
+  if (k === "joinCode") { S.joinCode = el.value; return; }
+  if (k === "orch") { S.orchPending = el.value === S.orch ? null : el.value; }
+  render();
+});
+/* arrow-key navigation in the tab bar (WAI-ARIA tabs pattern) */
+document.addEventListener("keydown", (e) => {
+  const tab = e.target.closest && e.target.closest('[role="tab"].tab');
+  if (!tab) return;
+  const keys = Object.keys(T.tabs), i = keys.indexOf(S.screen);
+  const map = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+  let next = null;
+  if (e.key in map) next = keys[(i + map[e.key] + keys.length) % keys.length];
+  if (e.key === "Home") next = keys[0];
+  if (e.key === "End") next = keys[keys.length - 1];
+  if (!next) return;
+  e.preventDefault(); go(next);
+  const t = document.getElementById("tab-" + next); if (t) t.focus();
+});
+
+renderMap();
+render();
+</script>
