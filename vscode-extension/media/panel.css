@@ -894,6 +894,22 @@ legend {
   margin-bottom:2px
 }
 
+/* Text-only lead messages must not occupy the banner's narrow icon column. */
+.lead-settings {
+  min-width:0;
+  grid-template-columns:minmax(0,1fr)
+}
+
+.lead-settings>p {
+  min-width:0;
+  white-space:normal;
+  overflow-wrap:anywhere
+}
+
+.lead-settings>.banner {
+  display:block
+}
+
 .fine {
   font-size:11.5px;
   color:var(--vscode-descriptionForeground, #a0a0a0);
