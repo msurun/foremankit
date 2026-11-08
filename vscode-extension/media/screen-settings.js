@@ -171,7 +171,7 @@
     const options = LEAD_VENDORS.map(vendor => leadOption(vendor, lead, state.busy)).join('');
     const refusal = lead.launch?.ok === false ?
       `<p role="alert">${text('lead.refused', lead.launch.reason || FK.t('settings.lead.unknown'))}</p>` : '';
-    return `<fieldset><legend>${text('lead.title')}</legend>${options}
+    return `<fieldset class="lead-settings"><legend>${text('lead.title')}</legend>${options}
       <p class="desc">${text('lead.repo', lead.repo_sensitivity || FK.t('settings.lead.unknown'))}</p>
       <p class="banner warn">${text('lead.warning')}</p>
       ${leadControls(lead, state.busy)}${refusal}</fieldset>`;
