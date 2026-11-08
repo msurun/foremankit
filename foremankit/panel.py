@@ -51,6 +51,8 @@ import httpx
 from foremankit import (
     budget,
     escalation,
+    lead,
+    lead_rules,
     model_watch,
     pairing,
     panel_agent_runs,
@@ -1391,10 +1393,90 @@ def action_output(args: argparse.Namespace, answers: dict[str, Callable[[], Any]
     return {"message": run_quick(args.what, args.model, args.share)}
 
 
+LEAD_COMMANDS = ("lead-status", "lead-set", "lead-launch", "lead-rules")
+
+
+def lead_rules_installed(vendor: str) -> bool:
+    """Detect owned rules rather than treating unrelated user instructions as installed."""
+    if vendor not in lead.CLI_VENDORS:
+        return False
+    path = lead_rules.rules_path(vendor)
+    if not path.is_file():
+        return False
+    if vendor == "agy":
+        return True
+    content = path.read_text(encoding="utf-8")
+    return lead_rules._block_bounds(content) is not None
+
+
+def lead_vendor_status(vendor: str) -> dict[str, Any]:
+    """Report binary availability and the installed rules for one lead."""
+    return {"id": vendor, "available": lead._find_binary(vendor) is not None,
+            "ceiling": lead.ceiling(vendor), "rules_installed": lead_rules_installed(vendor)}
+
+
+def lead_status(cwd: str = "") -> dict[str, Any]:
+    """Return the selected lead, vendor capabilities and current repository sensitivity."""
+    return {"lead": lead.get_lead(),
+            "vendors": [lead_vendor_status(vendor) for vendor in lead.VENDORS],
+            "repo_sensitivity": upstream.repo_sensitivity(Path(cwd or Path.cwd()).resolve())}
+
+
+def set_panel_lead(vendor: str) -> dict[str, Any]:
+    """Persist the selected vendor and report the resulting selection."""
+    lead.set_lead(vendor)
+    return {"lead": lead.get_lead()}
+
+
+def change_lead_rules(action: str, vendor: str) -> dict[str, Any]:
+    """Install or remove owned rules and return a JSON-compatible result."""
+    if action == "install":
+        return {"path": str(lead_rules.install(vendor)), "rules_installed": True}
+    return {"removed": lead_rules.uninstall(vendor), "rules_installed": False}
+
+
+def build_lead_parser() -> argparse.ArgumentParser:
+    """Define lead subcommands separately to preserve the existing panel argument grammar."""
+    parser = argparse.ArgumentParser(prog="foremankit.panel")
+    commands = parser.add_subparsers(dest="what", required=True)
+    status_parser = commands.add_parser("lead-status")
+    status_parser.add_argument("--cwd", default="")
+    selection = commands.add_parser("lead-set")
+    selection.add_argument("vendor", choices=lead.VENDORS)
+    launch = commands.add_parser("lead-launch")
+    launch.add_argument("vendor", choices=lead.VENDORS)
+    launch.add_argument("--cwd", required=True)
+    rules = commands.add_parser("lead-rules")
+    rules.add_argument("action", choices=("install", "uninstall"))
+    rules.add_argument("vendor", choices=lead.CLI_VENDORS)
+    return parser
+
+
+def parse_panel_arguments(argv: list[str] | None) -> argparse.Namespace:
+    """Choose the lead subcommand grammar or the unchanged legacy panel grammar."""
+    arguments = sys.argv[1:] if argv is None else argv
+    parser = build_lead_parser() if arguments and arguments[0] in LEAD_COMMANDS else build_parser()
+    return parser.parse_args(arguments)
+
+
+def lead_output(args: argparse.Namespace) -> dict[str, Any]:
+    """Dispatch lead commands without launching processes or registering MCP."""
+    if args.what == "lead-status":
+        return guarded(lead_status, args.cwd)
+    if args.what == "lead-set":
+        return set_panel_lead(args.vendor)
+    if args.what == "lead-launch":
+        return lead.plan_launch(args.vendor, args.cwd)
+    return guarded(change_lead_rules, args.action, args.vendor)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Console entry: print the JSON answer of a read-only action, or carry out a change or a quick action."""
     load_env()   # provider keys from .env: the preset checks that the chosen provider has one
-    args = build_parser().parse_args(argv)
+    args = parse_panel_arguments(argv)
+    if args.what in LEAD_COMMANDS:
+        print(json.dumps(lead_output(args)))
+        return
     answers = info_answers(args)
     if args.what == "pair-serve":
         serve_pairing(os.environ["FOREMANKIT_PAIR_CODE"])
