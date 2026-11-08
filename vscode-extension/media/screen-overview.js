@@ -7,6 +7,8 @@
   const MILLISECONDS_PER_SECOND = 1000;
   const SECONDS_PER_MINUTE = 60;
   const RECENT_ITEMS = 8;
+  const INBOX_VISIBLE_ITEMS = 6;
+  const INBOX_URGENCY = { merge: 0, review: 1, pause: 2, config: 3 };
   const RUNNERS = ['codex', 'opencode', 'agy'];
   FK.addStrings({
     'overview.usage': 'Limit Claude',
@@ -25,9 +27,12 @@
     'overview.emptyInbox': 'Brak zgłoszonych spraw',
     'overview.inboxHelp': 'Tu pojawią się pauzy wykonawców i problemy konfiguracji.',
     'overview.branchGap': 'Lista gałęzi oczekujących na scalenie jest niedostępna.',
-    'overview.review': 'Przejrzyj',
-    'overview.branchReview': 'Recenzja gałęzi: {0}',
-    'overview.reviewHelp': 'Wynik recenzji: {0}. Stan scalenia nieznany.',
+    'overview.review': 'Otwórz historię',
+    'overview.branchReview': 'Nieudana recenzja modelu: {0}',
+    'overview.reviewHelp': 'Otwórz historię i sprawdź przyczynę nieudanej recenzji przed ponowieniem. Stan gałęzi i scalenia nieznany.',
+    'overview.mergedCount': ' · wpisy: {0}',
+    'overview.showAll': 'Pokaż wszystkie',
+    'overview.showLess': 'Pokaż mniej',
     'overview.pause': '{0}: pauza do {1}',
     'overview.pauseHelp': 'Próby po odmowie: {0}. Następny przebieg będzie próbą sondującą.',
     'overview.retry': 'Spróbuj teraz',
@@ -130,26 +135,39 @@
 
   // Keep one clear action per inbox row.
   function inboxRow(item) {
-    return `<li class="k-${item.kind}">${FK.ic(item.icon)}<span class="t">${item.title}</span>`
+    return `<li class="k-${item.kind}">${FK.ic(item.icon)}<span class="t">${item.title}${item.count > 1 ? text('mergedCount', item.count) : ''}</span>`
       + `<span class="s">${item.description}</span><span class="a">${item.action}</span></li>`;
   }
 
-  // A recorded model review is evidence of a branch, not proof that it remains unmerged.
+  // Attempts arrive newest first; a later successful review resolves older failures.
   function branchItems(state) {
-    return (state.agentRuns?.model_reviews || []).filter((review) => review.branch)
-      .map((review) => inboxRow({
-        kind: 'review', icon: 'eye', title: text('branchReview', review.branch),
-        description: text('reviewHelp', review.status || FK.t('overview.unknown')),
-        action: button('review', 'agents', 'history'),
-      }));
+    const attempts = (state.agentRuns?.model_reviews || []).filter((review) => review.branch);
+    const items = attempts.map((review) => ({
+      id: review.branch, status: review.status, kind: 'review', icon: 'x',
+      title: text('branchReview', review.branch), description: text('reviewHelp'),
+      action: button('review', 'agents', 'history'),
+    }));
+    return mergeInboxItems(items).filter((item) => item.status === 'failed');
+  }
+
+  // Kind separates unrelated problems that happen to share the same identifier.
+  function mergeInboxItems(items) {
+    const grouped = new Map();
+    items.forEach((item) => {
+      const key = JSON.stringify([item.kind, item.id]);
+      const existing = grouped.get(key);
+      if (existing) existing.count += item.count || 1;
+      else grouped.set(key, { ...item, count: item.count || 1 });
+    });
+    return [...grouped.values()];
   }
 
   // Runner pause metadata is supplied directly by the quota tracker.
   function pauseItems(state) {
     return Object.entries(state.agentRuns?.runners || {})
       .filter(([, runner]) => runner.paused_for_s > 0)
-      .map(([name, runner]) => inboxRow({
-        kind: 'pause', icon: 'pause', title: text('pause', runner.label || name, clock(runner.retry_at)),
+      .map(([name, runner]) => ({
+        id: name, kind: 'pause', icon: 'pause', title: text('pause', runner.label || name, clock(runner.retry_at)),
         description: text('pauseHelp', runner.strikes ?? FK.t('overview.unknown')),
         action: button('retry', 'retry', name),
       }));
@@ -163,19 +181,38 @@
 
   // Unsupported repairs lead to settings instead of guessing command arguments.
   function configurationItems(state) {
-    return (state.status?.preset?.issues || []).map((issue) => inboxRow({
+    return (state.status?.preset?.issues || []).map((issue, index) => ({
+      id: issue.id || issue.text || `unknown-${index}`,
       kind: 'config', icon: 'warn', title: FK.esc(issue.text || FK.t('overview.unknown')),
       description: '', action: canFix(issue.fix) ? button('fix', 'fix', issue.fix)
         : button('settings', 'settings'),
     }));
   }
 
-  // An empty inbox does not certify that every branch has been merged.
+  // Merge decisions cannot be inferred from review logs; only reported problems appear.
+  function inboxItems(state) {
+    return mergeInboxItems([
+      ...branchItems(state), ...pauseItems(state), ...configurationItems(state),
+    ]).sort((first, second) => INBOX_URGENCY[first.kind] - INBOX_URGENCY[second.kind]);
+  }
+
+  // Preserve expansion across polling renders using the documented screen UI state.
   function renderInbox(state) {
-    const items = [...pauseItems(state), ...configurationItems(state), ...branchItems(state)];
-    const content = items.length ? `<ul class="inbox box">${items.join('')}</ul>`
+    const items = inboxItems(state);
+    const isExpanded = state.ui?.open?.overviewInbox === true;
+    const visible = isExpanded ? items : items.slice(0, INBOX_VISIBLE_ITEMS);
+    const content = items.length ? `<ul class="inbox box">${visible.map(inboxRow).join('')}</ul>`
       : `<div class="box empty"><b>${text('emptyInbox')}</b><span>${text('inboxHelp')}</span></div>`;
-    return content + `<p class="fine">${text('branchGap')}</p>`;
+    const toggle = items.length > INBOX_VISIBLE_ITEMS
+      ? `<button class="btn sec sm" data-act="overview.inbox" aria-expanded="${isExpanded}">`
+        + `${text(isExpanded ? 'showLess' : 'showAll')}</button>` : '';
+    return content + toggle + `<p class="fine">${text('branchGap')}</p>`;
+  }
+
+  // Expansion affects presentation only and never sends a backend command.
+  function toggleInbox() {
+    FK.state.ui.open.overviewInbox = !FK.state.ui.open.overviewInbox;
+    FK.render();
   }
 
   // Use our own action names rather than depending on another screen's switch bindings.
@@ -342,6 +379,7 @@
 
   FK.screens.overview = { render };
   Object.assign(FK.actions, {
+    'overview.inbox': toggleInbox,
     'overview.read': () => FK.post({ type: 'config', action: 'usageRefresh' }),
     'overview.mark': () => FK.post({ type: 'config', action: 'usageMark' }),
     'overview.agents': (subsection) => navigate('agents', subsection),
