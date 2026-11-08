@@ -3,6 +3,8 @@
 {
   'use strict';
   const FK = window.FK;
+  const LEAD_VENDORS = ['claude', 'external', 'codex', 'agy', 'opencode'];
+  const CLI_LEAD_CEILINGS = { codex: 'internal', agy: 'internal', opencode: 'normal' };
   const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
   const DEFAULT_NIGHT_HOURS = 8;
   const DEFAULT_NIGHT_CONTINUES = 20;
@@ -16,6 +18,21 @@
   let pendingPreset = '';
 
   FK.addStrings({
+    'settings.lead.title': 'Kto prowadzi',
+    'settings.lead.claude': 'Claude', 'settings.lead.external': 'Zewnętrzny',
+    'settings.lead.codex': 'Codex', 'settings.lead.agy': 'Antigravity',
+    'settings.lead.opencode': 'opencode',
+    'settings.lead.ceiling': 'Limit danych: {0}',
+    'settings.lead.available': 'Dostępny', 'settings.lead.unavailable': 'Niedostępny',
+    'settings.lead.unknown': 'Stan nieznany',
+    'settings.lead.installed': 'Reguły zainstalowane',
+    'settings.lead.missing': 'Reguły niezainstalowane',
+    'settings.lead.launch': 'Uruchom lidera w terminalu',
+    'settings.lead.install': 'Zainstaluj reguły',
+    'settings.lead.uninstall': 'Odinstaluj reguły',
+    'settings.lead.repo': 'Poziom danych repozytorium: {0}',
+    'settings.lead.warning': 'Repozytorium bez .foremankit/sensitivity jest traktowane jako private. Żaden lider CLI nie może pracować z danymi private.',
+    'settings.lead.refused': 'Odmowa uruchomienia: {0}',
     'settings.orchestrator': 'Kto prowadzi Claude Code',
     'settings.claude': 'Claude (subskrypcja)',
     'settings.claudeHelp': 'Prosto do Anthropic. Router nieużywany.',
@@ -117,6 +134,49 @@
       action: 'escalation', argument: provider.provider, value: provider.control, options });
   }
 
+  /** Describe backend CLI status without treating absent fields as confirmed values. */
+  function leadStatus(vendor, entry) {
+    if (!CLI_LEAD_CEILINGS[vendor]) return '';
+    const availability = typeof entry.available === 'boolean' ?
+      (entry.available ? 'available' : 'unavailable') : 'unknown';
+    const rules = typeof entry.rules_installed === 'boolean' ?
+      (entry.rules_installed ? 'installed' : 'missing') : 'unknown';
+    return `<span class="desc">${text('lead.ceiling', entry.ceiling || CLI_LEAD_CEILINGS[vendor])}
+      · ${text('lead.' + availability)} · ${text('lead.' + rules)}</span>`;
+  }
+
+  /** Render one keyboard-accessible lead choice using the persisted selection. */
+  function leadOption(vendor, lead, busy) {
+    const entry = (lead.vendors || []).find(item => item.id === vendor) || {};
+    return `<label class="opt"><input type="radio" name="settings-lead"
+      data-act="settings.lead.set" data-arg="${vendor}"${lead.lead === vendor ? ' checked' : ''}${busy ? ' disabled' : ''}>
+      <b>${text('lead.' + vendor)}</b>${leadStatus(vendor, entry)}</label>`;
+  }
+
+  /** Offer global rules management independently of whether the CLI binary exists. */
+  function leadControls(lead, busy) {
+    if (!CLI_LEAD_CEILINGS[lead.lead]) return '';
+    const entry = (lead.vendors || []).find(item => item.id === lead.lead) || {};
+    const mode = entry.rules_installed === true ? 'uninstall' : 'install';
+    const disabled = busy ? ' disabled' : '';
+    return `<div class="btns"><button data-act="settings.lead.launch"
+      data-arg="${lead.lead}"${disabled}>${text('lead.launch')}</button>
+      <button data-act="settings.lead.rules" data-arg="${lead.lead}"${disabled}>
+      ${text('lead.' + mode)}</button></div>`;
+  }
+
+  /** Keep privacy defaults and the host's launch refusal visible beside lead selection. */
+  function renderLead(state) {
+    const lead = state.lead || {};
+    const options = LEAD_VENDORS.map(vendor => leadOption(vendor, lead, state.busy)).join('');
+    const refusal = lead.launch?.ok === false ?
+      `<p role="alert">${text('lead.refused', lead.launch.reason || FK.t('settings.lead.unknown'))}</p>` : '';
+    return `<fieldset><legend>${text('lead.title')}</legend>${options}
+      <p class="desc">${text('lead.repo', lead.repo_sensitivity || FK.t('settings.lead.unknown'))}</p>
+      <p class="banner warn">${text('lead.warning')}</p>
+      ${leadControls(lead, state.busy)}${refusal}</fieldset>`;
+  }
+
   // Orchestrator changes use presets because that path owns reload and sensitivity checks.
   function renderOrchestrator(state) {
     const preset = state.status?.preset || {};
@@ -124,7 +184,7 @@
     const choices = (preset.names || []).filter(name => ['claude', 'external'].includes(name));
     const options = choices.map(name => presetOption(name, preset.current, state.busy)).join('');
     const tier = state.status?.prices?.tier;
-    return section('orchestrator', `${options || text('unknown')}
+    return section('orchestrator', `${renderLead(state)}${options || text('unknown')}
       ${preset.current === 'custom' ? `<p class="desc">${text('custom')}</p>` : ''}
       ${presetConfirmation()}<div class="grid2">${providers.map(escalationSelector).join('')}</div>
       <p class="desc">${providers.length ? text('escalationHelp') : text('unknown')}</p>
@@ -373,6 +433,27 @@
     FK.render();
   }
 
+  /** Preserve the existing preset confirmation path for Claude and the router. */
+  function setLead(vendor) {
+    if (!LEAD_VENDORS.includes(vendor) || FK.state.busy) return;
+    if (!CLI_LEAD_CEILINGS[vendor]) return choosePreset(vendor);
+    FK.post({ type: 'lead', action: 'set', vendor });
+  }
+
+  /** Let the host enforce binary availability and repository sensitivity at launch. */
+  function launchLead(vendor) {
+    if (!CLI_LEAD_CEILINGS[vendor] || FK.state.busy) return;
+    FK.post({ type: 'lead', action: 'launch', vendor });
+  }
+
+  /** Toggle only the vendor's ForemanKit rules according to authoritative host status. */
+  function changeLeadRules(vendor) {
+    if (!CLI_LEAD_CEILINGS[vendor] || FK.state.busy) return;
+    const entry = (FK.state.lead?.vendors || []).find(item => item.id === vendor) || {};
+    const mode = entry.rules_installed === true ? 'uninstall' : 'install';
+    FK.post({ type: 'lead', action: 'rules', vendor, mode });
+  }
+
   // The host remains responsible for the modal and actual reload decision.
   function applyPreset() {
     if (!pendingPreset || FK.state.busy) return;
@@ -448,6 +529,8 @@
   }
 
   Object.assign(FK.actions, {
+    'settings.lead.set': setLead, 'settings.lead.launch': launchLead,
+    'settings.lead.rules': changeLeadRules,
     'settings.preset': choosePreset, 'settings.applyPreset': applyPreset,
     'settings.cancelPreset': cancelPreset, 'settings.escalation': setEscalation,
     'settings.supervisor': setSupervisor, 'settings.night': setNight,
