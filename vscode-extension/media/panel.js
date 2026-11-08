@@ -9,6 +9,7 @@
   const MESSAGE_TYPES = ['status', 'workers', 'live', 'delegations', 'agentRuns',
     'gpu', 'firewall', 'models', 'project', 'lead'];
   const TOAST_DURATION_MS = 5000;
+  const LEAD_PENDING_DURATION_MS = 8000; // Milliseconds allowed for the host to confirm a choice.
   const MIB_PER_GIB = 1024;
   const PERCENT_MAX = 100;
   const WARNING_PERCENT = 75;
@@ -44,6 +45,9 @@
   let renderedTab = null;
   let toastTimer = null;
   let undoAction = null;
+  let highestLeadSequence = -Infinity;
+  let latestLeadData = null;
+  let leadPendingTimer = null;
 
   // Escape data before placing it in text or quoted HTML attributes.
   function esc(value) {
@@ -109,7 +113,38 @@
 
   // Forward only explicit screen actions to the extension host.
   function post(message) {
+    if (message.type === 'lead' && message.action === 'set') {
+      state.leadPending = { vendor: message.vendor, until: Date.now() + LEAD_PENDING_DURATION_MS };
+      state.lead = { ...latestLeadData, lead: message.vendor };
+      clearTimeout(leadPendingTimer);
+      leadPendingTimer = setTimeout(expireLeadPending, LEAD_PENDING_DURATION_MS);
+    }
     vscode.postMessage(message);
+  }
+
+  // Release the optimistic choice even if the host sends no further messages.
+  function expireLeadPending() {
+    if (!state.leadPending || Date.now() < state.leadPending.until) return;
+    state.leadPending = null;
+    state.lead = latestLeadData;
+    render(true);
+  }
+
+  // Older hosts omit seq; numbered replies must never move the accepted sequence backwards.
+  function acceptLead(data) {
+    if (typeof data?.seq === 'number') {
+      if (data.seq < highestLeadSequence) return false;
+      highestLeadSequence = data.seq;
+    }
+    latestLeadData = data;
+    const pending = state.leadPending;
+    // Keep mismatched replies as host data, but show the choice until confirmed or expired.
+    if (pending && (pending.vendor === data?.lead || Date.now() >= pending.until)) {
+      state.leadPending = null;
+      clearTimeout(leadPendingTimer);
+    }
+    state.lead = state.leadPending ? { ...data, lead: state.leadPending.vendor } : data;
+    return true;
   }
 
   // Persist navigation independently of host data and transient form drafts.
@@ -255,10 +290,10 @@
   }
 
   // Never replace a focused form during polling: cursor, composition and selection survive.
-  function renderScreen(panel) {
+  function renderScreen(panel, force = false) {
     const editing = panel.contains(document.activeElement)
       && document.activeElement.matches('input, textarea, select, [contenteditable]');
-    if (editing && renderedTab === state.ui.tab) return;
+    if (!force && editing && renderedTab === state.ui.tab) return;
     const screen = FK.screens[state.ui.tab];
     panel.innerHTML = screen ? screen.render(state) : `<p class="empty">${esc(t('common.loading'))}</p>`;
     panel.setAttribute('aria-labelledby', `tab-${state.ui.tab}`);
@@ -268,21 +303,31 @@
   }
 
   // Retain both container and document scroll when host polling refreshes the shell.
-  function render() {
+  function render(force = false) {
     ensureShell();
     persistNavigation();
     const root = document.getElementById('app');
     const panel = document.getElementById('panel');
     const focusId = document.activeElement?.id;
+    const focusedRadio = document.activeElement?.type === 'radio' ? document.activeElement : null;
     const positions = [root.scrollTop, panel.scrollTop, window.scrollX, window.scrollY];
     document.getElementById('fk-top').innerHTML = header() + tabs() + vitals();
-    renderScreen(panel);
+    renderScreen(panel, force);
     if (focusId && document.activeElement?.id !== focusId) {
       document.getElementById(focusId)?.focus({ preventScroll: true });
     }
+    restoreRadioFocus(panel, focusedRadio);
     root.scrollTop = positions[0];
     panel.scrollTop = positions[1];
     window.scrollTo(positions[2], positions[3]);
+  }
+
+  // Lead radios have no IDs, so preserve their identity by group and action argument.
+  function restoreRadioFocus(panel, previousRadio) {
+    if (!previousRadio || panel.contains(previousRadio)) return;
+    const replacement = Array.from(panel.querySelectorAll('input[type="radio"]')).find(
+      radio => radio.name === previousRadio.name && radio.dataset.arg === previousRadio.dataset.arg);
+    replacement?.focus({ preventScroll: true });
   }
 
   // Toasts update their own live region without disturbing form focus.
@@ -320,16 +365,20 @@
     render();
   }
 
-  // Accept only documented host message types and retain each last payload unchanged.
+  // Accept only documented host message types, reconciling lead replies before rendering.
   function receive(event) {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
-    if (MESSAGE_TYPES.includes(message.type)) state[message.type] = message.data;
+    if (message.type === 'lead') {
+      if (!acceptLead(message.data)) return;
+    }
+    else if (MESSAGE_TYPES.includes(message.type)) state[message.type] = message.data;
     else if (message.type === 'busy') state.busy = Boolean(message.value);
     else if (message.type === 'pairState') state.pair = { ...state.pair, state: message.data };
     else if (message.type === 'pairFound') state.pair = { ...state.pair, found: message.data };
     else return;
-    render();
+    // A focused input must not hide a lead update; render restores radio focus and scroll.
+    render(message.type === 'lead');
   }
 
   // Follow the WAI-ARIA tab pattern for arrows, Home and End in either layout.
