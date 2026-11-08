@@ -7,7 +7,7 @@
   const TAB_ICONS = ['home', 'bot', 'nodes', 'chart', 'gear'];
   const RUNNER_NAMES = { agy: 'Antigravity', codex: 'Codex', opencode: 'opencode' };
   const MESSAGE_TYPES = ['status', 'workers', 'live', 'delegations', 'agentRuns',
-    'gpu', 'firewall', 'models', 'project'];
+    'gpu', 'firewall', 'models', 'project', 'lead'];
   const TOAST_DURATION_MS = 5000;
   const MIB_PER_GIB = 1024;
   const PERCENT_MAX = 100;
@@ -36,7 +36,7 @@
   }, window.FK_STRINGS || {});
   const plurals = Object.assign({}, window.FK_PLURALS || {});
   const state = { project: null, status: null, workers: null, live: null, delegations: null,
-    agentRuns: null, gpu: null, firewall: null, models: null, pair: {}, busy: false,
+    agentRuns: null, gpu: null, firewall: null, models: null, lead: null, pair: {}, busy: false,
     ui: { tab: TAB_NAMES.includes(saved.ui?.tab) ? saved.ui.tab : 'overview',
       sub: saved.ui?.sub || 'batch', open: {} } };
   const drafts = new Map();
