@@ -105,6 +105,12 @@ PROFILE_FIELDS = ("ctx", "tg_tok_s", "ncmoe", "threads", "kv_cache", "reasoning"
 MANUAL_RANGES = {"ctx": (int, 2048, 262144), "ncmoe": (int, 0, 99), "threads": (int, 1, 64),
                  "think_budget": (int, 0, 32768), "temp": (float, 0.0, 2.0)}
 MANUAL_CHOICES = {"kv_cache": ("f16", "q8_0", "q4_0"), "reasoning": ("off", "on")}
+SERVER_START_GRACE_S = 20  # seconds to catch failures during model allocation
+SERVER_START_POLL_S = 1  # seconds between process and log checks
+SERVER_ERROR_LINES = 3  # nonempty stderr lines included in the panel error
+MODEL_MEMORY_FACTOR = 1.15  # allow 15 percent overhead beyond model weights
+MIB_PER_GIB = 1024
+SERVER_FAILURE_MARKERS = ("out of memory", "failed to load model", "error loading model")
 SERVER_LOG = "llama-server.log"   # in the temp folder: output of the server started from the panel
 # What the same tokens would cost on Claude (USD per million tokens, input/output; Anthropic list prices of 2026-10-06,
 # Haiku up to 100K prompt tokens). Cache discounts are ignored, so the figure is an upper bound.
@@ -209,7 +215,34 @@ def list_models() -> list[dict[str, Any]]:
         profiles, machine = load_profiles()
     except (OSError, ValueError, RuntimeError):
         profiles, machine = {}, ""
-    return [model_entry(path, profiles, machine) for path in files]
+    total_memory_gib = gpu_memory_gib()
+    entries = [model_entry(path, profiles, machine) for path in files]
+    for entry in entries:
+        entry["fits"] = model_fits(entry, total_memory_gib)
+    return entries
+
+
+def gpu_memory_gib() -> float | None:
+    """Read the largest GPU's total memory once; unavailable measurements are unknown."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, check=False, timeout=PROBE_TIMEOUT_S)
+        if result.returncode != 0:
+            return None
+        return max(float(line) for line in result.stdout.splitlines()) / MIB_PER_GIB
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def model_fits(entry: dict[str, Any], total_memory_gib: float | None) -> bool | None:
+    """Estimate fit in GiB, honoring tuned expert offload when memory is known."""
+    if total_memory_gib is None:
+        return None
+    # Tuned MoE profiles keep experts in CPU memory, so weight size alone overestimates VRAM.
+    if entry.get("tuned") and entry.get("ncmoe") is not None:
+        return True
+    return entry["size_gb"] * MODEL_MEMORY_FACTOR <= total_memory_gib
 
 
 def llama_installed() -> bool:
@@ -1236,6 +1269,45 @@ def parse_levels(text: str) -> dict[str, bool]:
     return levels
 
 
+def read_startup_log(path: Path) -> str:
+    """Read redirected output while tolerating a file not created by the child yet."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def startup_failure_message(error_text: str, output_text: str) -> str:
+    """Explain a startup failure and attach the last meaningful stderr lines."""
+    if "out of memory" in (error_text + output_text).lower():
+        cause = ("Za mało pamięci GPU na ten model; "
+                 "wybierz model oznaczony jako dostrojony albo mniejszy.")
+    else:
+        cause = "Nie udało się załadować modelu; wybierz inny model lub sprawdź log serwera."
+    lines = [line.strip() for line in error_text.splitlines() if line.strip()]
+    return "\n".join([cause, *lines[-SERVER_ERROR_LINES:]])
+
+
+def wait_for_server_start(log: Path) -> None:
+    """Catch early load failures, raising ValueError for the panel's JSON error path."""
+    deadline = time.monotonic() + SERVER_START_GRACE_S
+    was_running = False
+    while True:
+        error_text = read_startup_log(Path(f"{log}.err"))
+        output_text = read_startup_log(log)
+        is_running = server_process_running()
+        has_failure = any(marker in (error_text + output_text).lower()
+                          for marker in SERVER_FAILURE_MARKERS)
+        if has_failure or (was_running and not is_running):
+            raise ValueError(startup_failure_message(error_text, output_text))
+        was_running = was_running or is_running
+        if time.monotonic() >= deadline:
+            if not is_running:
+                raise ValueError(startup_failure_message(error_text, output_text))
+            return
+        time.sleep(SERVER_START_POLL_S)
+
+
 def start_server(model: str, share: bool = False) -> str:
     """Start llama-server detached from VS Code: a terminal child dies when the window reloads (the router switch does that).
 
@@ -1243,14 +1315,18 @@ def start_server(model: str, share: bool = False) -> str:
     if not model:
         raise ValueError("choose a model first")
     log = Path(tempfile.gettempdir()) / SERVER_LOG
+    log.write_text("", encoding="utf-8")
+    Path(f"{log}.err").write_text("", encoding="utf-8")
     script = LLAMA / "start-llama.ps1"
     # redirect at process level: PowerShell 5.1's `*>` turns the server's stderr lines into errors and stops the script
     share_flag = ",'-Share'" if share else ""
     arguments = (f"'-NoProfile','-ExecutionPolicy','Bypass','-File','\"{ps_quote(script)}\"','-Model','{ps_quote(model)}',"
                  f"'-NoMenu','-Replace'{share_flag}")
-    subprocess.run(["powershell", "-NoProfile", "-Command",
+    result = subprocess.run(["powershell", "-NoProfile", "-Command",
                     (f"Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList {arguments} "
                     f"-RedirectStandardOutput '{ps_quote(log)}' -RedirectStandardError '{ps_quote(log)}.err'")], check=False)
+    if result is not None:
+        wait_for_server_start(log)
     shared = " shared with the lab (-Share)" if share else ""
     return f"starting {model}{shared} (log: {log}); loading takes about a minute"
 
@@ -1390,7 +1466,10 @@ def action_output(args: argparse.Namespace, answers: dict[str, Callable[[], Any]
         return {"message": run_config_action(args)}
     if args.what == "thinking":
         return {"message": set_thinking(parse_levels(args.levels))}
-    return {"message": run_quick(args.what, args.model, args.share)}
+    try:
+        return {"message": run_quick(args.what, args.model, args.share)}
+    except (ValueError, OSError) as problem:
+        return {"error": str(problem)}
 
 
 LEAD_COMMANDS = ("lead-status", "lead-set", "lead-launch", "lead-rules")
