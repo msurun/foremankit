@@ -109,7 +109,7 @@ def upstream_url(upstream: dict) -> str | None:
     """Return the base URL of an upstream: `url`, else the value of the environment variable named by `url_env`
     (a tunnel whose address changes every session), else None."""
     named = upstream.get("url_env")
-    return upstream.get("url") or (os.environ.get(str(named)) if named else None)
+    return upstream.get("base_url") or upstream.get("url") or (os.environ.get(str(named)) if named else None)
 
 
 def check_switch(cfg: dict, mode: str, cwd: Path) -> str | None:
@@ -153,6 +153,10 @@ def _missing_url_error(mode: str, upstream: dict) -> str | None:
 
 def _missing_key_error(mode: str, upstream: dict) -> str | None:
     """Return an error message when the upstream's API key is not set, else None."""
+    if upstream.get("enabled") is False:
+        return f"Upstream '{mode}' is disabled; enable it in orchestrator.yaml."
+    if upstream.get("auth") == "codex" and upstream.get("format") == "chatgpt":
+        return None
     key_env = upstream["key_env"]
     if os.environ.get(key_env):
         return None
