@@ -37,3 +37,9 @@ night-run control lives under Settings > "Rzadziej"; agy / Codex / opencode rema
 
 ## Quality bar
 No inline event handlers, no external resources, no `eval`; functions short; JS must pass `node --check`; each file has a 2-4 line header comment.
+
+## Strings (amendment)
+`strings.pl.js` holds ONLY shared strings (keys `common.*`, `tabs.*`, `vitals.*`, `state.*`) and plural rules. Each screen file registers its own
+strings with `FK.addStrings({ 'overview.title': '...', ... })` (keys prefixed by the screen name) at load time, so screens never edit another file.
+`FK.t(key, ...args)` substitutes `{0}`, `{1}`; an unknown key returns the key itself. panel.js defines `FK.addStrings`.
+Load order: panel.css, strings.pl.js, panel.js (defines FK), screen-*.js, then `FK.start()`.
