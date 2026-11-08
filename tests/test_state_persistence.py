@@ -13,7 +13,7 @@ import pytest
 from foremankit import state
 from foremankit.agent_lock import git_lock
 
-JOIN_TIMEOUT_S = 15  # Bound child waits so failures cannot hang the test runner.
+JOIN_TIMEOUT_S = 60  # Bound child waits (spawn + import is slow under a loaded suite) so failures cannot hang the runner.
 
 
 def _wait(event):

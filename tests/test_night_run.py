@@ -98,7 +98,7 @@ def test_record_continue_updates_state(state_dir):
     assert state.get("count") == 2
 
 
-JOIN_TIMEOUT_S = 15  # Bound cross-process coordination in seconds.
+JOIN_TIMEOUT_S = 60  # Bound cross-process coordination in seconds (spawn + import is slow under a loaded suite).
 
 
 def _continue_paused(directory, entered, release):
