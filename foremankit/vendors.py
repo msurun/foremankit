@@ -44,6 +44,12 @@ def different_vendor(author_vendor: str, candidate_vendor: str) -> bool:
                 and author_vendor != candidate_vendor)
 
 
+def lead_vendor(selection: str, config: dict) -> str:
+    """Resolve a CLI lead's vendor without inspecting user homes or launching a CLI."""
+    settings = config.get("routing", {}).get("agent_run", {}).get(selection) or {}
+    return runner_vendor(selection, settings.get("default_model", ""))
+
+
 def pick_reviewer(author: str, candidates: Sequence[str], vendors: dict[str, str]) -> str | None:
     """Return the first independently vendored candidate, preserving preference order."""
     author_vendor = vendors.get(author, UNKNOWN_VENDOR)
