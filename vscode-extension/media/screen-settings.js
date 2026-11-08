@@ -2,6 +2,8 @@
 // Missing backend settings stay visibly unknown rather than borrowing the mockup's sample data.
 {
   'use strict';
+  // CLI leads run in a separate terminal session, hidden until the owner decides
+  const SHOW_CLI_LEADS = false;
   const FK = window.FK;
   const LEAD_VENDORS = ['claude', 'external', 'codex', 'agy', 'opencode'];
   const CLI_LEAD_CEILINGS = { codex: 'internal', agy: 'internal', opencode: 'normal' };
@@ -127,7 +129,7 @@
 
   /** Describe backend CLI status without treating absent fields as confirmed values. */
   function leadStatus(vendor, entry) {
-    if (!CLI_LEAD_CEILINGS[vendor]) return '';
+    if (!SHOW_CLI_LEADS || !CLI_LEAD_CEILINGS[vendor]) return '';
     const availability = typeof entry.available === 'boolean' ?
       (entry.available ? 'available' : 'unavailable') : 'unknown';
     const rules = typeof entry.rules_installed === 'boolean' ?
@@ -146,7 +148,7 @@
 
   /** Offer global rules management independently of whether the CLI binary exists. */
   function leadControls(lead, busy) {
-    if (!CLI_LEAD_CEILINGS[lead.lead]) return '';
+    if (!SHOW_CLI_LEADS || !CLI_LEAD_CEILINGS[lead.lead]) return '';
     const entry = (lead.vendors || []).find(item => item.id === lead.lead) || {};
     const mode = entry.rules_installed === true ? 'uninstall' : 'install';
     const disabled = busy ? ' disabled' : '';
@@ -156,23 +158,32 @@
       ${text('lead.' + mode)}</button></div>`;
   }
 
-  /** Keep privacy defaults and the host's launch refusal visible beside lead selection. */
-  function renderLead(state) {
-    const lead = { ...state.lead, lead: selectedLead(state) };
-    const options = LEAD_VENDORS.map(vendor => leadOption(vendor, lead, state.busy) +
-      (vendor === 'external' && lead.lead === vendor ? renderExternalModels(state) : '')).join('');
+  /** Keep CLI privacy and launch feedback together so the feature flag hides both. */
+  function renderCliLeadDetails(lead, busy) {
+    if (!SHOW_CLI_LEADS) return '';
     const refusal = lead.launch?.ok === false ?
       `<p role="alert">${text('lead.refused', lead.launch.reason || FK.t('settings.lead.unknown'))}</p>` : '';
-    return `<fieldset class="lead-settings" aria-label="${text('lead.title')}">${options}
-      <p class="desc">${text('lead.repo', lead.repo_sensitivity || FK.t('settings.lead.unknown'))}</p>
+    return `<p class="desc">${text('lead.repo', lead.repo_sensitivity || FK.t('settings.lead.unknown'))}</p>
       ${lead.repo_sensitivity && lead.repo_sensitivity !== 'private' ? '' : `<p class="banner warn">${text('lead.warning')}</p>`}
-      ${leadControls(lead, state.busy)}${refusal}</fieldset>`;
+      ${leadControls(lead, busy)}${refusal}`;
+  }
+
+  /** Render preset choices and include terminal leads only when explicitly enabled. */
+  function renderLead(state) {
+    const lead = { ...state.lead, lead: selectedLead(state) };
+    const vendors = LEAD_VENDORS.filter(vendor => SHOW_CLI_LEADS || !CLI_LEAD_CEILINGS[vendor]);
+    const options = vendors.map(vendor => leadOption(vendor, lead, state.busy) +
+      (vendor === 'external' && lead.lead === vendor ? renderExternalModels(state) : '')).join('');
+    return `<fieldset class="lead-settings" aria-label="${text('lead.title')}">${options}
+      ${renderCliLeadDetails(lead, state.busy)}</fieldset>`;
   }
 
   /** Prefer CLI selection; Claude and router state belong to the preset protocol. */
   function selectedLead(state) {
     if (pendingPreset) return pendingPreset;
-    if (CLI_LEAD_CEILINGS[state.lead?.lead]) return state.lead.lead;
+    if (CLI_LEAD_CEILINGS[state.lead?.lead]) {
+      return SHOW_CLI_LEADS ? state.lead.lead : state.status?.preset?.current;
+    }
     return state.status?.preset?.current || state.lead?.lead;
   }
 
@@ -441,19 +452,20 @@
   function setLead(vendor) {
     if (!LEAD_VENDORS.includes(vendor) || FK.state.busy) return;
     if (!CLI_LEAD_CEILINGS[vendor]) return choosePreset(vendor);
+    if (!SHOW_CLI_LEADS) return;
     pendingPreset = '';
     FK.post({ type: 'lead', action: 'set', vendor });
   }
 
   /** Let the host enforce binary availability and repository sensitivity at launch. */
   function launchLead(vendor) {
-    if (!CLI_LEAD_CEILINGS[vendor] || FK.state.busy) return;
+    if (!SHOW_CLI_LEADS || !CLI_LEAD_CEILINGS[vendor] || FK.state.busy) return;
     FK.post({ type: 'lead', action: 'launch', vendor });
   }
 
   /** Toggle only the vendor's ForemanKit rules according to authoritative host status. */
   function changeLeadRules(vendor) {
-    if (!CLI_LEAD_CEILINGS[vendor] || FK.state.busy) return;
+    if (!SHOW_CLI_LEADS || !CLI_LEAD_CEILINGS[vendor] || FK.state.busy) return;
     const entry = (FK.state.lead?.vendors || []).find(item => item.id === vendor) || {};
     const mode = entry.rules_installed === true ? 'uninstall' : 'install';
     FK.post({ type: 'lead', action: 'rules', vendor, mode });
