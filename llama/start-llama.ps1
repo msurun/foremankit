@@ -32,6 +32,7 @@
     -ngl 99 -fa on   all non-expert layers on GPU, flash attention.
     --jinja          chat template embedded in the GGUF (ChatML + <think> + XML tool calls).
     sampling         top_k 20 / top_p 0.95 are embedded in the GGUF; temperature lowered to 0.6 for code/data work.
+    -Slots N         parallel slots (-np, default 4); the context -c is shared between slots.
     -c 32768         hybrid attention: only 10 of 40 layers keep a KV cache, so a long context is cheap.
                      Context vs speed (RTX 3070 8 GB, Q4_K_XL, q8_0 KV, ncmoe 34, 2026-10-12): 32k 29.3, 64k 27.8, 128k 21-22 tok/s;
                      262k does not start. Above ~64k attention/buffers cost more speed than the extra context is worth: the
@@ -58,6 +59,7 @@ param(
     [string]$Alias = '',                       # model name served on /v1; default = the GGUF file name without extension
     [int]$NCpuMoe  = -1,                       # -1 = from the machine profile, else llama-server's own --fit
     [int]$Ctx      = 0,                        # 0 = from the profile, else 32768
+    [int]$Slots    = 4,                        # parallel slots (llama-server -np); the context -c is SHARED between slots (65536 / 4 = 16384 each)
     [int]$Port     = 8080,
     [int]$Threads  = -1,                       # -1 = from the machine profile, else llama.cpp auto; 0 = auto
     [string]$CpuMask = '',                     # from the machine profile unless given; '' = no pinning
@@ -245,7 +247,7 @@ $argv = @(
     '--load-mode', 'none',
     '--jinja',
     '-fa', 'on',
-    '-np', 1,
+    '-np', $Slots,
     '--temp', $Temp, '--top-p', 0.95, '--top-k', 20, '--min-p', 0,
     '--no-webui'
 )
