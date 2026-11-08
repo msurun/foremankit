@@ -14,6 +14,8 @@ const OUTPUT_CHANNEL = vscode.window.createOutputChannel('ForemanKit');
 const SECRET_LOG_FIELD = /key|token|secret|password|authorization|cookie|^env$/i;
 const SECRET_TEXT = /((?:[\w-]*(?:key|token|secret|password)[\w-]*|authorization)\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi;
 const MESSAGE_LOG_FIELDS = ['type', 'action', 'model', 'vendor'];
+const WEBVIEW_DIAGNOSTIC_FIELDS = ['kind', 'message', 'source', 'line', 'target',
+  'disabled', 'ariaDisabled', 'busy', 'tab'];
 const POLL_MS = 4000;
 const QUICK_STATUS_DELAYS_MS = [3000, 20000]; // Catch startup and delayed server failure, in milliseconds.
 const QUICK_MESSAGE_DURATION_MS = 6000;
@@ -123,6 +125,19 @@ function logWebviewMessage(message) {
     if (typeof message?.[field] === 'string') details[field] = message[field];
   }
   logDiagnostic(details);
+}
+
+/** Log webview diagnostics without letting malformed data or output failures disrupt the panel. */
+function logWebviewDiagnostic(message) {
+  try {
+    const details = { event: 'webview-diag' };
+    for (const field of WEBVIEW_DIAGNOSTIC_FIELDS) {
+      if (Object.hasOwn(message, field)) details[field] = message[field];
+    }
+    logDiagnostic(details);
+  } catch (error) {
+    // Diagnostics are best effort: even a disposed output channel must not reject the message.
+  }
 }
 
 /** Decode the backend response while preserving the existing error messages. */
@@ -397,6 +412,7 @@ class Panel {
   }
 
   async handle(message) {
+    if (message.type === 'diag') { logWebviewDiagnostic(message); return; }
     logWebviewMessage(message);
     if (message.type === 'refresh') { this.pushProject(); await this.pushLead(); await this.pushStatus(); await this.pushModels(); await this.pushWorkers(); await this.pushDelegations(); await this.pushAgentRuns(); return; }
     if (message.type === 'lead') { await this.handleLead(message); return; }
