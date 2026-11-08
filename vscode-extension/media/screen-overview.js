@@ -10,6 +10,7 @@
   const INBOX_VISIBLE_ITEMS = 6;
   const INBOX_URGENCY = { merge: 0, review: 1, pause: 2, config: 3 };
   const RUNNERS = ['codex', 'opencode', 'agy'];
+  const REVIEW_SEVERITIES = ['high', 'medium', 'low'];
   FK.addStrings({
     'overview.usage': 'Limit Claude',
     'overview.session': 'Sesja 5 h',
@@ -25,7 +26,14 @@
     'overview.noUsage': 'Brak odczytu limitu Claude',
     'overview.inbox': 'Czeka na Ciebie',
     'overview.emptyInbox': 'Brak zgłoszonych spraw',
-    'overview.inboxHelp': 'Tu pojawią się pauzy wykonawców i problemy konfiguracji.',
+    'overview.inboxHelp': 'Tu pojawią się gałęzie do przeglądu i scalenia, pauzy wykonawców i problemy konfiguracji.',
+    'overview.needsMerge': '{0}: czeka na decyzję o scaleniu',
+    'overview.reviewRequired': 'WYMAGA RECENZJI',
+    'overview.inspect': 'Przejrzyj',
+    'overview.verdict': 'Werdykt: {0}',
+    'overview.high': 'Uwagi wysokiej wagi: {0}',
+    'overview.medium': 'Uwagi średniej wagi: {0}',
+    'overview.low': 'Uwagi niskiej wagi: {0}',
     'overview.branchGap': 'Lista gałęzi oczekujących na scalenie jest niedostępna.',
     'overview.review': 'Otwórz historię',
     'overview.branchReview': 'Nieudana recenzja modelu: {0}',
@@ -150,6 +158,28 @@
     return mergeInboxItems(items).filter((item) => item.status === 'failed');
   }
 
+  // Owner verdicts and model findings are separate facts, not permission to merge.
+  function mergeDescription(entry) {
+    const counts = entry.counts_by_severity || {};
+    const details = [FK.esc(entry.runner || FK.t('overview.unknown')),
+      text('verdict', entry.verdict || FK.t('overview.unknown'))];
+    if (entry.review_required) details.unshift(`<b>${text('reviewRequired')}</b>`);
+    return details.concat(REVIEW_SEVERITIES.map((severity) =>
+      text(severity, counts[severity] ?? FK.t('overview.unknown')))).join(' · ');
+  }
+
+  // Only the explicit queue establishes pending merges; the batch alone cannot.
+  function mergeItems(state) {
+    const queue = state.agentRuns?.merge_queue;
+    if (!Array.isArray(queue)) return [];
+    return queue.filter((entry) => entry?.branch).map((entry) => ({
+      id: entry.branch, kind: 'merge', icon: entry.review_required ? 'eye' : 'merge',
+      title: text('needsMerge', entry.id || entry.branch),
+      description: `${FK.esc(entry.branch)} · ${mergeDescription(entry)}`,
+      action: button('inspect', 'agents', 'batch', 'sm'),
+    }));
+  }
+
   // Kind separates unrelated problems that happen to share the same identifier.
   function mergeInboxItems(items) {
     const grouped = new Map();
@@ -189,10 +219,10 @@
     }));
   }
 
-  // Merge decisions cannot be inferred from review logs; only reported problems appear.
+  // Put explicit merge decisions ahead of review failures, pauses and repairs.
   function inboxItems(state) {
     return mergeInboxItems([
-      ...branchItems(state), ...pauseItems(state), ...configurationItems(state),
+      ...mergeItems(state), ...branchItems(state), ...pauseItems(state), ...configurationItems(state),
     ]).sort((first, second) => INBOX_URGENCY[first.kind] - INBOX_URGENCY[second.kind]);
   }
 
@@ -206,7 +236,9 @@
     const toggle = items.length > INBOX_VISIBLE_ITEMS
       ? `<button class="btn sec sm" data-act="overview.inbox" aria-expanded="${isExpanded}">`
         + `${text(isExpanded ? 'showLess' : 'showAll')}</button>` : '';
-    return content + toggle + `<p class="fine">${text('branchGap')}</p>`;
+    const gap = Array.isArray(state.agentRuns?.merge_queue)
+      ? '' : `<p class="fine">${text('branchGap')}</p>`;
+    return content + toggle + gap;
   }
 
   // Expansion affects presentation only and never sends a backend command.
@@ -233,7 +265,7 @@
     return `<button class="chip${runner.active ? '' : ' off'}" data-act="overview.agents" `
       + `data-arg="runners">${FK.ic(runner.paused_for_s > 0 ? 'pause' : 'dot')}`
       + `${FK.esc(runner.label || name)} · ${status} · `
-      + `${text('runnerToday', runner.runs_today ?? FK.t('overview.unknown'))}</button>`;
+      + `${text('runnerToday', runner.today ?? FK.t('overview.unknown'))}</button>`;
   }
 
   // The delegation master is the union of the four real source switches.
@@ -268,10 +300,10 @@
   // A partial runner payload cannot establish a complete daily count.
   function dailyRuns(state) {
     const runners = state.agentRuns?.runners || {};
-    if (!RUNNERS.every((name) => Number.isFinite(runners[name]?.runs_today))) {
+    if (!RUNNERS.every((name) => Number.isFinite(runners[name]?.today))) {
       return FK.t('overview.unknown');
     }
-    return RUNNERS.reduce((total, name) => total + runners[name].runs_today, 0);
+    return RUNNERS.reduce((total, name) => total + runners[name].today, 0);
   }
 
   // Avoid extrapolating daily pass totals or weekly merge rates from a truncated recent list.
