@@ -33,10 +33,7 @@
     'settings.lead.repo': 'Poziom danych repozytorium: {0}',
     'settings.lead.warning': 'Repozytorium bez .foremankit/sensitivity jest traktowane jako private. Żaden lider CLI nie może pracować z danymi private.',
     'settings.lead.refused': 'Odmowa uruchomienia: {0}',
-    'settings.orchestrator': 'Kto prowadzi Claude Code',
-    'settings.claude': 'Claude (subskrypcja)',
     'settings.claudeHelp': 'Prosto do Anthropic. Router nieużywany.',
-    'settings.external': 'Zewnętrzny przez router',
     'settings.externalHelp': 'DeepSeek i Gemini w wyborze modelu; model lokalny i Kaggle przez router. Klucze w .env.',
     'settings.custom': 'Konfiguracja niestandardowa',
     'settings.reload': 'Przełączenie może przeładować okno VS Code',
@@ -119,12 +116,6 @@
     return `<div class="banner warn"><div><b>${text('reload')}</b><p class="desc">${text('reloadHelp')}</p><div class="btns">${button('confirm', 'applyPreset')}${button('cancel', 'cancelPreset')}</div></div></div>`;
   }
 
-  // Preset names come from the backend; the two supported presets have explanatory copy.
-  function presetOption(name, current, disabled) {
-    const checked = (pendingPreset || current) === name;
-    return `<label class="opt"><input type="radio" name="settings-preset" data-act="settings.preset" data-arg="${FK.esc(name)}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}><b>${text(name)}</b><span class="desc">${text(name + 'Help')}</span></label>`;
-  }
-
   // Render only model tiers actually offered by the current provider configuration.
   function escalationSelector(provider) {
     const options = (provider.modes || []).map(mode => ({
@@ -167,28 +158,41 @@
 
   /** Keep privacy defaults and the host's launch refusal visible beside lead selection. */
   function renderLead(state) {
-    const lead = state.lead || {};
-    const options = LEAD_VENDORS.map(vendor => leadOption(vendor, lead, state.busy)).join('');
+    const lead = { ...state.lead, lead: selectedLead(state) };
+    const options = LEAD_VENDORS.map(vendor => leadOption(vendor, lead, state.busy) +
+      (vendor === 'external' && lead.lead === vendor ? renderExternalModels(state) : '')).join('');
     const refusal = lead.launch?.ok === false ?
       `<p role="alert">${text('lead.refused', lead.launch.reason || FK.t('settings.lead.unknown'))}</p>` : '';
-    return `<fieldset class="lead-settings"><legend>${text('lead.title')}</legend>${options}
+    return `<fieldset class="lead-settings" aria-label="${text('lead.title')}">${options}
       <p class="desc">${text('lead.repo', lead.repo_sensitivity || FK.t('settings.lead.unknown'))}</p>
       ${lead.repo_sensitivity && lead.repo_sensitivity !== 'private' ? '' : `<p class="banner warn">${text('lead.warning')}</p>`}
       ${leadControls(lead, state.busy)}${refusal}</fieldset>`;
   }
 
+  /** Prefer CLI selection; Claude and router state belong to the preset protocol. */
+  function selectedLead(state) {
+    if (pendingPreset) return pendingPreset;
+    if (CLI_LEAD_CEILINGS[state.lead?.lead]) return state.lead.lead;
+    return state.status?.preset?.current || state.lead?.lead;
+  }
+
+  /** Keep router model controls and their explanations beneath the external choice. */
+  function renderExternalModels(state) {
+    const providers = state.status?.prices?.escalation || [];
+    const tier = state.status?.prices?.tier;
+    return `<div class="form"><p class="desc">${text('externalHelp')}</p>
+      <div class="grid2">${providers.map(escalationSelector).join('')}</div>
+      <p class="desc">${providers.length ? text('escalationHelp') : text('unknown')}</p>
+      <p class="fine">${tier ? text('tier', tier.alias, tier.tier) : text('noRequest')}</p></div>`;
+  }
+
   // Orchestrator changes use presets because that path owns reload and sensitivity checks.
   function renderOrchestrator(state) {
     const preset = state.status?.preset || {};
-    const providers = state.status?.prices?.escalation || [];
-    const choices = (preset.names || []).filter(name => ['claude', 'external'].includes(name));
-    const options = choices.map(name => presetOption(name, preset.current, state.busy)).join('');
-    const tier = state.status?.prices?.tier;
-    return section('orchestrator', `${renderLead(state)}${options || text('unknown')}
+    return section('lead.title', `${renderLead(state)}
+      ${selectedLead(state) === 'claude' ? `<p class="desc">${text('claudeHelp')}</p>` : ''}
       ${preset.current === 'custom' ? `<p class="desc">${text('custom')}</p>` : ''}
-      ${presetConfirmation()}<div class="grid2">${providers.map(escalationSelector).join('')}</div>
-      <p class="desc">${providers.length ? text('escalationHelp') : text('unknown')}</p>
-      <p class="fine">${tier ? text('tier', tier.alias, tier.tier) : text('noRequest')}</p>`);
+      ${presetConfirmation()}`);
   }
 
   // The master state is derived because the backend returns source switches only.
@@ -437,6 +441,7 @@
   function setLead(vendor) {
     if (!LEAD_VENDORS.includes(vendor) || FK.state.busy) return;
     if (!CLI_LEAD_CEILINGS[vendor]) return choosePreset(vendor);
+    pendingPreset = '';
     FK.post({ type: 'lead', action: 'set', vendor });
   }
 
@@ -531,7 +536,7 @@
   Object.assign(FK.actions, {
     'settings.lead.set': setLead, 'settings.lead.launch': launchLead,
     'settings.lead.rules': changeLeadRules,
-    'settings.preset': choosePreset, 'settings.applyPreset': applyPreset,
+    'settings.applyPreset': applyPreset,
     'settings.cancelPreset': cancelPreset, 'settings.escalation': setEscalation,
     'settings.supervisor': setSupervisor, 'settings.night': setNight,
     'settings.nightDraft': updateNightDraft, 'settings.model': chooseModel,
