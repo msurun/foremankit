@@ -7,6 +7,16 @@
   "engines": { "vscode": "^1.85.0" },
   "main": "./extension.js",
   "contributes": {
+    "configuration": {
+      "title": "ForemanKit",
+      "properties": {
+        "foremankit.legacyPanel": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use the legacy control panel. Reopen the panel after changing this setting."
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [
         { "id": "foremankit", "title": "ForemanKit", "icon": "media/foreman-helmet.svg" }
