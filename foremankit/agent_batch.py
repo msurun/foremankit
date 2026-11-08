@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -40,6 +41,7 @@ class BatchContext:
     review_globs: Sequence[str] = ()
     tracked: Sequence[str] = ()
     disabled_runners: frozenset[str] = frozenset()   # switched off in the panel (agent_switch)
+    plan_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,15 +94,25 @@ def run_batch(tasks: Sequence[PlanTask], context: BatchContext) -> dict[str, Any
     Respects per-runner slot limits and quota boundaries, recording all task outcomes
     in plan order into a JSON-serializable report.
     """
+    started_at = context.clock()
     levels = plan_levels(tasks, context.tracked)
     state = _BatchState(context, tasks)
     for level in levels:
         _execute_level(level, state)
     task_reports = [state.results[task.id] for task in tasks]
-    return {
-        "tasks": task_reports,
-        "summary": _build_summary(task_reports),
-    }
+    report = {"tasks": task_reports, "summary": _build_summary(task_reports),
+              "plan": context.plan_path, "project": str(context.project),
+              "started_at": started_at, "finished_at": context.clock()}
+    save_batch_report(context.state_path, report)
+    return report
+
+
+def save_batch_report(state_path: Path, report: dict) -> None:
+    """Publish recent history and the fixed report with unique temporary files and os.replace."""
+    # Reuse the quota writer: it closes its unique temporary file before atomic replacement.
+    directory = state_path.parent
+    agent_quota.save_state(directory / f"batch-{uuid.uuid4().hex}.json", report)
+    agent_quota.save_state(directory / "last-batch.json", report)
 
 
 def _execute_level(level: list[PlanTask], state: _BatchState) -> None:
@@ -411,6 +423,7 @@ def _task_entry(task_id: str, runner: str, status: str, reason: str = "") -> dic
         "branch": "",
         "files": [],
         "reason": reason,
+        "retry_after": None,
     }
 
 
@@ -426,6 +439,7 @@ def _run_entry(
         "branch": str(report.get("branch") or ""),
         "files": list(report.get("files") or []),
         "reason": reason,
+        "retry_after": None,
         "passed": status == "passed",
         "run_id": str(report.get("run_id") or ""),
         "model": str(report.get("model") or ""),

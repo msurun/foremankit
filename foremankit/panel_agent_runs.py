@@ -6,8 +6,10 @@ state folder and files; agent runs cost nothing, so no cost field appears here.
 """
 from __future__ import annotations
 
+import json
+import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,8 @@ class StatusInputs:
     rows: list[dict]
     usage: dict
     now: float
+    last_batch: dict | None = None
+    merge_queue: list[dict] = field(default_factory=list)
 
 
 def build_status(inputs: StatusInputs) -> dict:
@@ -38,6 +42,7 @@ def build_status(inputs: StatusInputs) -> dict:
     runners = {runner: _runner_entry(inputs, runner, master) for runner in agent_switch.RUNNERS}
     reviews = agent_review_log.summarize_reviews(inputs.rows)
     return {"enabled": master,
+            "last_batch": inputs.last_batch, "merge_queue": inputs.merge_queue,
             "runners": runners,
             "recent": _recent(inputs.rows),
             "reviews": reviews,
@@ -57,6 +62,7 @@ def _runner_entry(inputs: StatusInputs, runner: str, master: bool) -> dict:
             "active": master and own,
             "slots": agent_quota.slots(inputs.settings, runner),
             "runs_today": _runs_today(quota, inputs.now),
+            "today": _runs_today(quota, inputs.now),
             "daily_limit": limit, "daily_limit_hard": hard,
             "paused_for_s": pause["remaining_s"],
             "strikes": int(pause["strikes"]), "probing": bool(pause["probing"]),
@@ -128,7 +134,10 @@ def agent_runs_status(now: float | None = None) -> dict:
                           rows=CallLog().read(),
                           usage=claude_usage.report(usage_path(), now),
                           now=now)
-    return build_status(inputs)
+    last_batch, queue = _load_batch_status(agent_quota.state_path().parent, inputs.rows)
+    status = build_status(inputs)
+    status.update(last_batch=last_batch, merge_queue=queue)
+    return status
 
 
 def _agent_run_settings() -> dict:
@@ -186,3 +195,65 @@ def mark_usage(now: float | None = None) -> str:
 def usage_path() -> Path:
     """The cached Claude usage file in the foremankit state folder."""
     return state_dir() / "usage.json"
+
+
+def _read_batch(path: Path) -> dict | None:
+    """Treat absent or invalid optional report caches as unavailable panel data."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return report if isinstance(report, dict) and isinstance(report.get("tasks"), list) else None
+
+
+def _load_batch_status(directory: Path, rows: list[dict]) -> tuple[dict | None, list[dict]]:
+    """Load the latest batch and deduplicate pending branches across recent reports."""
+    latest_path = directory / "last-batch.json"
+    latest = _read_batch(latest_path)
+    paths = sorted(directory.glob("batch-*.json"), key=lambda path: path.stat().st_mtime,
+                   reverse=True)[:RECENT_RUNS]
+    queue: dict[str, dict] = {}
+    for path in [latest_path, *paths]:
+        report = latest if path == latest_path else _read_batch(path)
+        if report is not None:
+            _collect_pending(queue, (report, path), rows)
+    return latest, list(queue.values())
+
+
+def _collect_pending(queue: dict, source: tuple[dict, Path], rows: list[dict]) -> None:
+    """Keep passed branches that Git confirms are outside the current HEAD ancestry."""
+    report, path = source
+    project = Path(report.get("project") or Path.cwd())
+    for task in report["tasks"]:
+        branch = task.get("branch")
+        if task.get("status") != "passed" or not branch or branch in queue:
+            continue
+        if _is_pending_branch(project, branch):
+            queue[branch] = _queue_entry(task, path, rows)
+
+
+def _is_pending_branch(project: Path, branch: str) -> bool:
+    """List only existing local branches not merged into the project's current branch."""
+    try:
+        result = subprocess.run(["git", "branch", "--no-merged", "HEAD", "--format=%(refname:short)"],
+                                cwd=project, capture_output=True, text=True, check=False)
+    except OSError:
+        # An unavailable Git executable cannot establish a merge candidate.
+        return False
+    return result.returncode == 0 and branch in result.stdout.splitlines()
+
+
+def _queue_entry(task: dict, path: Path, rows: list[dict]) -> dict:
+    """Attach independent owner verdicts and the newest model review counts."""
+    run_id = task.get("run_id") or task.get("id")
+    owner = next((row for row in reversed(rows) if row.get("event") == "agent_run_review"
+                  and row.get("id") == run_id), {})
+    model = next((row for row in reversed(rows)
+                  if row.get("event") == agent_review_log.MODEL_REVIEW_EVENT
+                  and row.get("branch") == task["branch"]), {})
+    counts = model.get("counts_by_severity") or {}
+    return {"branch": task["branch"], "id": task.get("id", ""),
+            "runner": task.get("runner", ""), "review_required": bool(task.get("review_required")),
+            "report": str(path), "verdict": owner.get("verdict"),
+            "counts_by_severity": {severity: counts.get(severity, 0)
+                                   for severity in agent_review_log.MODEL_REVIEW_SEVERITIES}}
