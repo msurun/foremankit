@@ -83,7 +83,7 @@ def plan_launch(vendor: str, cwd: Path | str) -> dict[str, Any]:
     """Plan an interactive CLI launch without running it; explain any refusal."""
     directory = Path(cwd).resolve()
     result = {"ok": False, "command": [], "cwd": str(directory),
-              "env": {**os.environ, LEAD_ENV: vendor, "PWD": str(directory)}, "reason": ""}
+              "env": {LEAD_ENV: vendor}, "reason": ""}   # only OUR variable: the plan goes to the GUI, never echo the process environment
     reason = _launch_reason(vendor, directory)
     if reason:
         return {**result, "reason": reason}

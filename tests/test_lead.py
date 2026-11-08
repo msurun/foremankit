@@ -147,11 +147,12 @@ def test_missing_binary_is_refused_with_an_install_hint(tmp_path, monkeypatch):
     assert "install codex" in plan["reason"]
 
 
-def test_launch_environment_preserves_parent_values(tmp_path, fake_binaries, monkeypatch):
-    """Add lead identity without losing the parent session environment."""
-    monkeypatch.setenv("TEST_LEAD_PARENT", "inherited")
+def test_launch_plan_carries_only_the_lead_variable(tmp_path, fake_binaries, monkeypatch):
+    """The plan is sent to the GUI: it must hold only our variable, never the parent environment (keys, tokens)."""
+    monkeypatch.setenv("TEST_LEAD_SECRET", "do-not-leak")
     plan = lead.plan_launch("codex", make_repository(tmp_path, "normal"))
-    assert plan["env"]["TEST_LEAD_PARENT"] == "inherited"
+    assert plan["env"] == {"FOREMANKIT_LEAD": "codex"}
+    assert "do-not-leak" not in str(plan)
     assert "FOREMANKIT_LEAD" not in os.environ
 
 
