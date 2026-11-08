@@ -364,3 +364,45 @@ def test_stream_to_anthropic_handles_str_and_bytes_chunks():
 
     assert types[0] == "message_start"
     assert types[-1] == "message_stop"
+
+
+def test_thought_signature_from_stream_is_echoed_on_next_request():
+    """A signature sent in a streamed tool call is replayed on the tool_use history block."""
+    ob._THOUGHT_SIGNATURES.clear()
+    stream = ob.AnthropicStream("gemini-3")
+    first = {"index": 0, "id": "call_sig1", "function": {"name": "f", "arguments": ""}}
+    later = {"index": 0, "extra_content": {"google": {"thought_signature": "sig-abc"}}}
+    stream.feed('data: {"choices":[{"delta":{"tool_calls":[%s]}}]}\n' % json.dumps(first))
+    stream.feed('data: {"choices":[{"delta":{"tool_calls":[%s]}}]}\n' % json.dumps(later))
+
+    history = ob.request_to_openai(
+        {"messages": [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call_sig1", "name": "f", "input": {}}]}]},
+        "gemini-3",
+    )
+    call = history["messages"][0]["tool_calls"][0]
+    assert call["extra_content"]["google"]["thought_signature"] == "sig-abc"
+
+
+def test_thought_signature_from_completion_is_captured():
+    """A signature on a non-stream tool call is stored for later echo."""
+    ob._THOUGHT_SIGNATURES.clear()
+    data = {"choices": [{"message": {"tool_calls": [{
+        "id": "call_full", "type": "function",
+        "function": {"name": "f", "arguments": "{}"},
+        "extra_content": {"google": {"thought_signature": "sig-full"}},
+    }]}}]}
+    ob.response_to_anthropic(data, "gemini-3")
+    assert ob._THOUGHT_SIGNATURES["call_full"] == "sig-full"
+
+
+def test_unknown_tool_call_falls_back_to_dummy_signature():
+    """A tool call with no captured signature gets the dummy validator skip value."""
+    ob._THOUGHT_SIGNATURES.clear()
+    history = ob.request_to_openai(
+        {"messages": [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call_none", "name": "f", "input": {}}]}]},
+        "gemini-3",
+    )
+    call = history["messages"][0]["tool_calls"][0]
+    assert call["extra_content"]["google"]["thought_signature"] == ob.DUMMY_THOUGHT_SIGNATURE

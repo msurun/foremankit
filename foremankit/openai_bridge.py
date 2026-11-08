@@ -13,6 +13,27 @@ from collections.abc import AsyncIterable, Iterable
 from typing import Any
 from uuid import uuid4
 
+DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
+_THOUGHT_SIGNATURE_CAP = 2000
+_THOUGHT_SIGNATURES: dict[str, str] = {}
+
+
+def _thought_signature_of(tool_call: dict) -> str | None:
+    """Return the Gemini thought signature carried by an OpenAI tool call, if any."""
+    extra = tool_call.get("extra_content") or {}
+    return (extra.get("google") or {}).get("thought_signature") or None
+
+
+def _remember_thought_signature(tool_id: str, tool_call: dict) -> None:
+    """Store a tool call's thought signature under its id, dropping the oldest past the cap."""
+    signature = _thought_signature_of(tool_call)
+    if not signature or not tool_id:
+        return
+    _THOUGHT_SIGNATURES.pop(tool_id, None)
+    _THOUGHT_SIGNATURES[tool_id] = signature
+    while len(_THOUGHT_SIGNATURES) > _THOUGHT_SIGNATURE_CAP:
+        del _THOUGHT_SIGNATURES[next(iter(_THOUGHT_SIGNATURES))]
+
 
 def openai_path(path: str) -> str | None:
     """Map an Anthropic API path to its OpenAI equivalent, or None if unmappable."""
@@ -256,6 +277,7 @@ class AnthropicStream:
             index = tool_call.get("index", 0)
             if index not in self._tool_calls:
                 events.extend(self._open_tool_block(index, tool_call))
+            _remember_thought_signature(self._tool_calls[index]["id"], tool_call)
             events.extend(self._tool_arguments_events(index, tool_call))
         return events
 
@@ -434,13 +456,17 @@ def _assistant_block_message(blocks: list[dict]) -> dict:
 
 
 def _tool_use_call(block: dict) -> dict:
-    """Convert an Anthropic tool_use block into an OpenAI tool call entry."""
+    """Convert an Anthropic tool_use block into an OpenAI tool call entry, echoing its thought signature."""
+    tool_id = block.get("id", "")
     return {
-        "id": block.get("id", ""),
+        "id": tool_id,
         "type": "function",
         "function": {
             "name": block.get("name", ""),
             "arguments": json.dumps(block.get("input") or {}),
+        },
+        "extra_content": {
+            "google": {"thought_signature": _THOUGHT_SIGNATURES.get(tool_id, DUMMY_THOUGHT_SIGNATURE)},
         },
     }
 
@@ -517,6 +543,7 @@ def _extract_content(data: dict) -> list[dict]:
 
     tool_calls = message.get("tool_calls") or []
     for tool_call in tool_calls:
+        _remember_thought_signature(tool_call.get("id", ""), tool_call)
         content_blocks.append(_tool_use_block(tool_call))
 
     return content_blocks
