@@ -14,9 +14,6 @@ from .providers import ChatRequest, ProviderError, ProviderTimeout, normalize_us
 
 MAX_PROMPT_CHARS = 24000        # the Windows command line is limited to ~32k characters
 ERROR_CHARS = 200
-# agy is an agent: left alone it often writes the files itself and answers in prose. Delegation needs the text.
-REPLY_RULE = ("Put the complete answer in this reply as text (code in fenced blocks). Do not create, edit or run "
-              "files and do not use tools; anything you write to disk is lost.")
 RATE_LIMIT_TEXT = re.compile(r"quota|rate.?limit|too many requests|\b429\b|exhausted", re.IGNORECASE)
 
 
