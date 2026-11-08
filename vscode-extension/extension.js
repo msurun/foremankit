@@ -11,6 +11,8 @@ const ROOT = path.resolve(fs.realpathSync(__dirname), '..');
 const PYTHON = process.platform === 'win32'
   ? path.join(ROOT, '.venv', 'Scripts', 'python.exe') : path.join(ROOT, '.venv', 'bin', 'python');
 const POLL_MS = 4000;
+const QUICK_STATUS_DELAYS_MS = [3000, 20000]; // Catch startup and delayed server failure, in milliseconds.
+const QUICK_MESSAGE_DURATION_MS = 6000;
 const WORKERS_POLL_MS = 12000;
 const LIVE_POLL_MS = 1000;
 const GPU_POLL_MS = 1000;
@@ -406,10 +408,12 @@ class Panel {
     const needsReload = NEEDS_RELOAD.includes(action);
     if (CONFIRM_QUICK[action] && !(await this.confirm(CONFIRM_QUICK[action], RELOAD_BUTTON))) return;
     const answer = await this.quickAnswer(model ? [action, '--model', model].concat(share ? ['--share'] : []) : [action]);
-    const text = 'ForemanKit: ' + (answer.message || answer.error);
-    vscode.window.setStatusBarMessage(text, 6000);
+    const text = 'ForemanKit: ' + (answer.error || answer.message);
+    this.post({ type: 'toast', text, kind: answer.error ? 'error' : 'info' });
+    vscode.window.setStatusBarMessage(text, QUICK_MESSAGE_DURATION_MS);
+    if (answer.error) vscode.window.showErrorMessage(text);
+    QUICK_STATUS_DELAYS_MS.forEach(delay => setTimeout(() => this.pushStatus(), delay));
     if (needsReload && !answer.error) vscode.commands.executeCommand('workbench.action.reloadWindow');
-    if (needsReload && answer.error) vscode.window.showErrorMessage(text);
   }
 
   async runPreset(name) {

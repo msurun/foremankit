@@ -3,10 +3,12 @@
 (() => {
   'use strict';
   const FK = window.FK;
+  if (FK.screens.nodes) return;
   const DEFAULT_PRIORITY = 10;
   const SECOND_MS = 1000;
   const draft = {};
   let countdownTimer;
+  let isStarting = false;
 
   FK.addStrings({
     'nodes.local': 'Ten komputer', 'nodes.pairing': 'Parowanie',
@@ -14,6 +16,9 @@
     'nodes.up': 'Serwer działa', 'nodes.down': 'Serwer nie odpowiada',
     'nodes.starting': 'Ładowanie modelu', 'nodes.model': 'Model',
     'nodes.start': 'Uruchom z wybranym modelem', 'nodes.stop': 'Zatrzymaj serwer',
+    'nodes.startBusy': 'Uruchamianie serwera…',
+    'nodes.doesNotFit': '(nie zmieści się w GPU)',
+    'nodes.cannotStart': 'Model nie zmieści się w pamięci GPU. Wybierz mniejszy model.',
     'nodes.role': 'Rola serwera', 'nodes.orchestrator': 'Orkiestrator',
     'nodes.worker': 'Pracownik', 'nodes.both': 'Oba',
     'nodes.share': 'Udostępnij przy uruchomieniu',
@@ -94,12 +99,12 @@
     const status = state.status || {};
     const server = status.server || {};
     const models = Array.isArray(state.models) ? state.models : [];
-    const choices = [['', FK.t('nodes.choose')], ...models.map(model => [model.file, model.file])];
+    const choices = [['', FK.t('nodes.choose')], ...models.map(modelChoice)];
     return `<section class="sec"><h3 class="sec-h">${text('local')}</h3><div class="box rcard">
       <div class="rhead"><b>llama-server</b>${serverPill(server)}<span class="desc mono">${FK.esc(server.model || FK.t('nodes.unknown'))}</span></div>
       <p class="desc">${text('context', server.n_ctx ?? FK.t('nodes.unknown'))}</p>${gpuDetails(state.gpu)}
       <div class="form">${select('model', 'model', choices, '')}</div>
-      <div class="btns">${button('start', 'start', '', !!state.busy)}${button('stop', 'stop', '', !!state.busy)}</div>
+      <div class="btns">${button('start', isStarting ? 'startBusy' : 'start', '', !!state.busy || isStarting)}${button('stop', 'stop', '', !!state.busy)}</div>
       ${roleControls(status.role)}<label class="swrow"><span>${text('share')}</span><input type="checkbox" name="share" data-act="nodes.draft" data-arg="share"${draft.share ? ' checked' : ''}></label>
       <p class="desc">${text('shareHelp')}</p>${button('target', 'target', 'this')}
       </div></section>`;
@@ -273,8 +278,30 @@
   // Starting with sharing applies the launch choice only when the server is restarted.
   function startServer(argument, element) {
     const fields = values(element, '.rcard');
+    if (isStarting) return;
     if (!fields.model) return FK.toast(FK.t('nodes.choose'));
+    const model = (FK.state.models || []).find(model => model.file === fields.model);
+    if (model?.fits === false) return FK.toast(FK.t('nodes.cannotStart'));
+    isStarting = true;
+    element.textContent = FK.t('nodes.startBusy');
+    element.disabled = true;
     FK.post({type: 'quick', action: 'start-server', model: fields.model, share: fields.share});
+  }
+
+  // Unknown GPU capacity remains selectable; only a measured refusal gets a warning.
+  function modelChoice(model) {
+    const warning = model.fits === false ? ` ${FK.t('nodes.doesNotFit')}` : '';
+    return [model.file, model.file + warning];
+  }
+
+  // Host feedback belongs to the whole panel, even while another screen is open.
+  function receiveMessage(event) {
+    const message = event.data;
+    if (message?.type === 'toast') FK.toast(message.text);
+    if (message?.type !== 'status' || !isStarting) return;
+    isStarting = false;
+    // A focused form normally postpones polling renders, but must not retain the busy hint.
+    FK.render(true);
   }
 
   Object.assign(FK.actions, {
@@ -302,4 +329,5 @@
     'nodes.kaggleSave': saveKaggle, 'nodes.start': startServer
   });
   FK.screens.nodes = {render, after};
+  window.addEventListener('message', receiveMessage);
 })();
