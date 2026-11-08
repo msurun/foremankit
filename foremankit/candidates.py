@@ -3,13 +3,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from . import budget, quota
+from . import budget, driver, quota
 from .config import is_dry_run
 from .delegation import category_of, is_switched_off
 from .nodes import Node
 from .providers import Provider, endpoint_busy, pick_model
 from .records import CallContext, Candidate
-from . import driver
 
 if TYPE_CHECKING:
     from .router import Router

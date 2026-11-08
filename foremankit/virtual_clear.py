@@ -5,9 +5,10 @@ Virtual clear: trim an Anthropic /v1/messages request body once its context fill
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-def session_key(data: Dict[str, Any]) -> str:
+
+def session_key(data: dict[str, Any]) -> str:
     """
     Return the session key for the given data.
 
@@ -30,7 +31,7 @@ def _text_of(content: Any) -> str:
         return content
     return "".join(block.get("text", "") for block in content if isinstance(block, dict))
 
-def fingerprint(message: Dict[str, Any]) -> str:
+def fingerprint(message: dict[str, Any]) -> str:
     """
     Return the fingerprint of the given message.
 
@@ -42,7 +43,7 @@ def fingerprint(message: Dict[str, Any]) -> str:
     """
     return hashlib.sha1(json.dumps(message, sort_keys=True).encode()).hexdigest()
 
-def valid_cut_indexes(messages: List[Dict[str, Any]]) -> List[int]:
+def valid_cut_indexes(messages: list[dict[str, Any]]) -> list[int]:
     """
     Return the indexes of messages that are valid cut points.
 
@@ -61,7 +62,7 @@ def valid_cut_indexes(messages: List[Dict[str, Any]]) -> List[int]:
             valid_indexes.append(i)
     return valid_indexes
 
-def choose_cut(messages: List[Dict[str, Any]], keep_ratio: float = 0.3) -> Optional[int]:
+def choose_cut(messages: list[dict[str, Any]], keep_ratio: float = 0.3) -> int | None:
     """
     Choose the best cut index for the given messages.
 
@@ -81,7 +82,7 @@ def choose_cut(messages: List[Dict[str, Any]], keep_ratio: float = 0.3) -> Optio
         return best_index
     return None
 
-def apply_cut(data: Dict[str, Any], handoff_text: str, cut_index: int) -> Dict[str, Any]:
+def apply_cut(data: dict[str, Any], handoff_text: str, cut_index: int) -> dict[str, Any]:
     """
     Apply the cut to the given data.
 
@@ -102,7 +103,7 @@ def apply_cut(data: Dict[str, Any], handoff_text: str, cut_index: int) -> Dict[s
     ] + data["messages"][cut_index:]
     return new_data
 
-def save_marker(state_dir: Path, key: str, message: Dict[str, Any], handoff_text: str) -> None:
+def save_marker(state_dir: Path, key: str, message: dict[str, Any], handoff_text: str) -> None:
     """
     Save the marker to the given state directory.
 
@@ -121,7 +122,7 @@ def save_marker(state_dir: Path, key: str, message: Dict[str, Any], handoff_text
     with open(state_dir / "virtual_clear.json", "w") as file_handle:
         json.dump(marker, file_handle)
 
-def load_marker(state_dir: Path) -> Optional[Dict[str, Any]]:
+def load_marker(state_dir: Path) -> dict[str, Any] | None:
     """
     Load the marker from the given state directory.
 
@@ -137,7 +138,7 @@ def load_marker(state_dir: Path) -> Optional[Dict[str, Any]]:
     except (OSError, json.JSONDecodeError):
         return None
 
-def reapply(data: Dict[str, Any], state_dir: Path) -> Optional[Dict[str, Any]]:
+def reapply(data: dict[str, Any], state_dir: Path) -> dict[str, Any] | None:
     """
     Reapply the cut to the given data if the marker is valid.
 

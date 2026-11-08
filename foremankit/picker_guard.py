@@ -12,8 +12,8 @@ import os
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 CLAUDE_SETTINGS_ENV = "FOREMANKIT_CLAUDE_SETTINGS"
 VSCODE_SETTINGS_ENV = "FOREMANKIT_VSCODE_SETTINGS"

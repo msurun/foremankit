@@ -9,7 +9,7 @@ Anthropic-shaped data structures.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncIterable
 from typing import Any
 from uuid import uuid4
 
@@ -231,7 +231,7 @@ class AnthropicStream:
         events: list[bytes] = []
         delta = choice.get("delta") or {}
 
-        if "content" in delta and delta["content"]:
+        if delta.get("content"):
             events.extend(self._handle_content_delta(delta["content"] or ""))
         if "tool_calls" in delta:
             events.extend(self._handle_tool_calls(delta["tool_calls"] or []))
@@ -344,7 +344,7 @@ class AnthropicStream:
     def _sse_event(self, event_type: str, data: dict) -> bytes:
         """Serialise an SSE event to its byte representation."""
         payload = json.dumps(data)
-        return f"event: {event_type}\ndata: {payload}\n\n".encode("utf-8")
+        return f"event: {event_type}\ndata: {payload}\n\n".encode()
 
 
 async def stream_to_anthropic(chunks: AsyncIterable[bytes | str], model: str) -> AsyncIterable[bytes]:

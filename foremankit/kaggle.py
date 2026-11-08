@@ -10,9 +10,10 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from .config import ConfigError, state_dir
 

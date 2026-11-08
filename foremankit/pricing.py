@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+
 def is_peak(schedule: dict | None, ts: float) -> bool | None:
     """Return whether the timestamp is in a peak period.
 

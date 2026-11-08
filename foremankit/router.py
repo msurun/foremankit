@@ -15,8 +15,8 @@ from .candidates import CandidateBuilder
 from .chain import ChainRun
 from .config import check_config, load_config, load_env
 from .nodes import Node, build_nodes
-from .outputs import resolve_out_dir
 from .outcomes import build_outcome
+from .outputs import resolve_out_dir
 from .postcheck import ReviewStage, make_verify_spec, verify_with_handoffs
 from .probing import Prober
 from .providers import NodeProbe, Provider, normalize_toggle

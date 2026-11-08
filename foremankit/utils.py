@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Utility helpers for Foremankit.
 
@@ -17,12 +16,13 @@ behaviour easy to test and mock.
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 import httpx
 
-__all__ = ["ping_endpoint", "HookResult"]
+__all__ = ["HookResult", "ping_endpoint"]
 
 
 def ping_endpoint(url: str, token: str | None = None, *, retries: int = 3, backoff: float = 0.2) -> bool:

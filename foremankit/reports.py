@@ -11,8 +11,8 @@ import httpx
 
 from . import budget, netguard, quota
 from .config import is_dry_run
-from .outcomes import summarize_outcomes
 from .nodes import Node, lab_key, load_nodes, self_name
+from .outcomes import summarize_outcomes
 from .providers import (
     ChatRequest,
     Endpoint,

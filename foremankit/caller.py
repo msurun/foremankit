@@ -8,10 +8,10 @@ import httpx
 
 from . import budget, quota
 from . import speed as speed_module
+from .agy_provider import agy_completion
 from .config import is_dry_run
 from .continuation import complete_if_cut
 from .outputs import write_answer
-from .agy_provider import agy_completion
 from .providers import ChatRequest, ProviderError, chat_completion
 from .records import Answer, CallContext, Candidate, TaskTooLarge
 from .stitch import open_fence

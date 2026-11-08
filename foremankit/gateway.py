@@ -36,7 +36,13 @@ from foremankit import (
     upstream,
     virtual_clear,
 )
-from foremankit.config import _read_yaml, config_dir, load_env, refresh_live_env, state_dir
+from foremankit.config import (
+    _read_yaml,
+    config_dir,
+    load_env,
+    refresh_live_env,
+    state_dir,
+)
 from foremankit.gateway_trim import (
     is_main_loop,
     request_chars,
@@ -567,7 +573,6 @@ async def _streamed_response(call: Call, cfg: dict[str, Any], response: httpx.Re
                             break
             except (ValueError, KeyError):
                 pass  # not JSON or unparseable — pass through raw
-            from itertools import chain
             body_stream = iter([body_bytes])
     return StreamingResponse(body_stream, status_code=response.status_code, headers=headers,
                              background=BackgroundTask(response.aclose))
