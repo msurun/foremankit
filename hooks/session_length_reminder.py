@@ -17,6 +17,8 @@ even if the model forgets the CLAUDE.md rule. It never blocks the call. Two inde
    cache-read + cache-creation tokens ARE the context of that turn. One reminder per level (70 %, 85 % of the window),
    never a stop order (Claude Code compacts by itself). The level resets after a /compact, so the reminder can fire
    again. While such a record exists it replaces trigger 1, which would keep warning after a compaction.
+   Triggers 1 and 3 are OFF for non-local sessions unless FOREMANKIT_CLOUD_REMINDER=1 (cloud windows are large and
+   the 200k default misjudged 1M models).
 """
 import json
 import os
@@ -299,6 +301,8 @@ def remind_by_context(state: dict, state_dir: Path, event: dict, now: float) -> 
     state_file, session_id, transcript_path = state_dir / "session_reminder.json", event["session_id"], event["transcript_path"]
     if uses_local_model(transcript_path):
         return remind_context(state, state_file, session_id, context_level(state_dir, now))
+    if os.getenv("FOREMANKIT_CLOUD_REMINDER", "0") != "1":
+        return True  # cloud sessions: Claude Code compacts by itself and the windows are large; opt-in only
     usage = cloud_context(transcript_path)
     if usage:
         remind_cloud(state, state_file, session_id, usage)

@@ -12,7 +12,7 @@ def run_hook(
 ) -> tuple[str, int]:
     """Run the hook as a subprocess with specified environment and language."""
     hook_path = Path(__file__).parent.parent / "hooks" / "session_length_reminder.py"
-    env = {"FOREMANKIT_STATE_DIR": str(tmp_path), "FOREMANKIT_SESSION_REMINDER_MB": "1", "FOREMANKIT_LANG": "en"}
+    env = {"FOREMANKIT_STATE_DIR": str(tmp_path), "FOREMANKIT_SESSION_REMINDER_MB": "1", "FOREMANKIT_LANG": "en", "FOREMANKIT_CLOUD_REMINDER": "1"}
     if env_overrides:
         env.update(env_overrides)
     if language:

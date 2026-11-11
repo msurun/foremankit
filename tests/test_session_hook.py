@@ -12,7 +12,7 @@ def run_hook(
 ) -> tuple[str, int]:
     hook_path = Path(__file__).parent.parent / "hooks" / "session_length_reminder.py"
     # English unless the test asks otherwise: the developer's machine may have FOREMANKIT_LANG=pl set
-    env = {"FOREMANKIT_STATE_DIR": str(tmp_path), "FOREMANKIT_SESSION_REMINDER_MB": "1", "FOREMANKIT_LANG": "en"}
+    env = {"FOREMANKIT_STATE_DIR": str(tmp_path), "FOREMANKIT_SESSION_REMINDER_MB": "1", "FOREMANKIT_LANG": "en", "FOREMANKIT_CLOUD_REMINDER": "1"}
     if now is not None:
         env["FOREMANKIT_FAKE_NOW"] = str(now)
     if language is not None:
@@ -127,7 +127,7 @@ def test_invalid_threshold(tmp_path: Path) -> None:
     event = {"session_id": "1", "transcript_path": str(transcript)}
     env = {
         "FOREMANKIT_STATE_DIR": str(tmp_path),
-        "FOREMANKIT_SESSION_REMINDER_MB": "abc",
+        "FOREMANKIT_SESSION_REMINDER_MB": "abc", "FOREMANKIT_CLOUD_REMINDER": "1",
         "FOREMANKIT_FAKE_NOW": ""
     }
     hook_path = Path(__file__).parent.parent / "hooks" / "session_length_reminder.py"
