@@ -79,6 +79,16 @@ def _ipv4(host: str) -> str | None:
 
 
 WORKERS_FILE = "workers.json"        # extra llama-server workers added in the VS Code panel (user-level, never committed)
+LAUNCH_SLOTS_FILE = "llama_slots.json"  # parallel slots (-np) of the server last started from the panel
+
+
+def launched_slots() -> int | None:
+    """Slots of the local llama-server as last started from the panel; None when unknown or unreadable."""
+    try:
+        slots = json.loads((state_dir() / LAUNCH_SLOTS_FILE).read_text(encoding="utf-8")).get("slots")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return slots if isinstance(slots, int) and slots > 0 else None
 
 
 WORKER_READ_ATTEMPTS = 2
@@ -255,7 +265,9 @@ def _this_machine(me: str | None, entry: dict[str, Any], lab: _Lab, provider_cfg
         accept=reader.get(entry, "accept", DEFAULT_ACCEPT) if me else DEFAULT_ACCEPT,
         speed=_machine_speed(entry.get("speed") or lab.default_speed), kinds=entry.get("kinds"),
         learn=bool(reader.get(entry, "learn", True)),
-        max_concurrent=int(reader.get(entry, "max_concurrent", provider_cfg.get("max_concurrent", 1))),
+        # an explicit nodes.yaml value wins; otherwise the slots the panel started the server with
+        max_concurrent=int(reader.get(entry, "max_concurrent",
+                                      launched_slots() or provider_cfg.get("max_concurrent", 1))),
         preferred_models=entry.get("preferred_models"), endpoints=local_endpoints(provider_cfg, lab.key),
         hostname=str(entry.get("hostname", "")))
 

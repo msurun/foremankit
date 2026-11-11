@@ -132,3 +132,30 @@ def test_unavailable_gpu_memory_is_unknown(monkeypatch, result) -> None:
     query = Mock(side_effect=result) if isinstance(result, Exception) else Mock(return_value=result)
     monkeypatch.setattr(panel.subprocess, "run", query)
     assert panel.gpu_memory_gib() is None
+
+
+def test_slots_reach_the_launcher_and_the_router(startup: Path, monkeypatch, tmp_path: Path) -> None:
+    """The chosen slot count becomes -Slots N and is recorded for this machine's max_concurrent."""
+    monkeypatch.setattr(panel, "state_dir", lambda: tmp_path)
+    assert "with 2 slot(s)" in panel.start_server("model.gguf", slots=2)
+    command = panel.subprocess.run.call_args.args[0][-1]
+    assert "'-Slots','2'" in command
+    assert json.loads((tmp_path / panel.LAUNCH_SLOTS_FILE).read_text(encoding="utf-8"))["slots"] == 2
+
+
+@pytest.mark.parametrize("slots", [0, -1, panel.SLOTS_MAX + 1])
+def test_slots_out_of_range_are_refused_before_launch(startup: Path, slots: int) -> None:
+    """A bad slot count is a panel error, and no server is started."""
+    with pytest.raises(ValueError, match="slots"):
+        panel.start_server("model.gguf", slots=slots)
+    panel.subprocess.run.assert_not_called()
+
+
+def test_launched_slots_set_local_max_concurrent(monkeypatch, tmp_path: Path) -> None:
+    """Without an explicit nodes.yaml value the router follows the recorded launch slots."""
+    from foremankit import nodes
+    monkeypatch.setattr(nodes, "state_dir", lambda: tmp_path)
+    (tmp_path / nodes.LAUNCH_SLOTS_FILE).write_text('{"slots": 3}', encoding="utf-8")
+    assert nodes.build_nodes(None, {"max_concurrent": 1})[0].max_concurrent == 3
+    (tmp_path / nodes.LAUNCH_SLOTS_FILE).write_text("broken", encoding="utf-8")
+    assert nodes.build_nodes(None, {"max_concurrent": 1})[0].max_concurrent == 1

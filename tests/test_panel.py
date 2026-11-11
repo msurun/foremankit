@@ -61,9 +61,9 @@ def test_unknown_action_is_rejected():
 def test_status_reports_router_server_and_role(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("FOREMANKIT_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(panel, "port_open", lambda port: True)
-    monkeypatch.setattr(panel, "probe", lambda url: {"model_alias": "m", "default_generation_settings": {"n_ctx": 4096}})
+    monkeypatch.setattr(panel, "probe", lambda url: {"model_alias": "m", "default_generation_settings": {"n_ctx": 4096}, "total_slots": 2})
     result = panel.status()
-    assert result["router"]["up"] and result["server"] == {"up": True, "model": "m", "n_ctx": 4096}
+    assert result["router"]["up"] and result["server"] == {"up": True, "model": "m", "n_ctx": 4096, "slots": 2}
     assert result["role"] == "worker" and json.dumps(result)
 
 

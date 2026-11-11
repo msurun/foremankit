@@ -27,6 +27,9 @@
     'nodes.role': 'Rola serwera', 'nodes.orchestrator': 'Orkiestrator',
     'nodes.worker': 'Pracownik', 'nodes.both': 'Oba',
     'nodes.share': 'Udostępnij przy uruchomieniu',
+    'nodes.slots': 'Liczba slotów (-np)',
+    'nodes.slotsHelp': 'Tyle zapytań serwer obsłuży naraz; kontekst dzieli się po równo między sloty.',
+    'nodes.slotsNow': 'Sloty: {0}, na slot {1} tokenów',
     'nodes.shareHelp': 'Wymaga klucza laboratorium. Bieżący stan udostępniania jest nieznany.',
     'nodes.host': 'Dodaj inny komputer', 'nodes.find': 'Dołącz ten komputer',
     'nodes.pairHelp': 'Parowanie przekazuje klucz bez kopiowania plików w tej samej sieci lokalnej.',
@@ -110,8 +113,9 @@
     draft.model = selectedModel;
     return `<section class="sec"><h3 class="sec-h">${text('local')}</h3><div class="box rcard">
       <div class="rhead"><b>llama-server</b>${serverPill(server)}<span class="desc mono">${FK.esc(server.model || FK.t('nodes.unknown'))}</span></div>
-      <p class="desc">${text('context', server.n_ctx ?? FK.t('nodes.unknown'))}</p>${gpuDetails(state.gpu)}
-      <div class="form">${select('model', 'model', choices, selectedModel)}</div>
+      <p class="desc">${text('context', server.n_ctx ?? FK.t('nodes.unknown'))}</p>${slotsLine(server)}${gpuDetails(state.gpu)}
+      <div class="form">${select('model', 'model', choices, selectedModel)}${field('slots', 'slots', {type: 'number', value: server.slots || 4, attributes: 'min="1" max="16" step="1" required'})}</div>
+      <p class="desc">${text('slotsHelp')}</p>
       <div class="btns">${button('start', isStarting ? 'startBusy' : 'start', '', !!state.busy || isStarting)}${button('stop', 'stop', '', !!state.busy)}</div>${startFeedback()}
       ${roleControls(status.role)}<label class="swrow"><span>${text('share')}</span><input type="checkbox" name="share" data-act="nodes.draft" data-arg="share"${draft.share ? ' checked' : ''}></label>
       <p class="desc">${text('shareHelp')}</p>${button('target', 'target', 'this')}
@@ -307,6 +311,12 @@
     element.closest('[data-nodes-form]').querySelector('[name="kaggleKey"]').value = '';
   }
 
+  // The running server's slot count and the context window each slot gets (llama-server splits -c evenly).
+  function slotsLine(server) {
+    if (!server.slots || !server.n_ctx) return '';
+    return `<p class="desc">${text('slotsNow', server.slots, Math.floor(server.n_ctx / server.slots))}</p>`;
+  }
+
   // Starting with sharing applies the launch choice only when the server is restarted.
   function startServer(argument, element) {
     const fields = values(element, '.rcard');
@@ -316,10 +326,12 @@
       FK.toast(FK.t('nodes.choose'));
       return FK.render(true);
     }
+    const slotsInput = element.closest('.rcard').querySelector('[name="slots"]');
+    if (slotsInput && !slotsInput.reportValidity()) return;
     const model = (FK.state.models || []).find(model => model.file === fields.model);
     if (model?.fits === false) return FK.toast(FK.t('nodes.cannotStart'));
     beginStarting(fields.model, element);
-    FK.post({type: 'quick', action: 'start-server', model: fields.model, share: fields.share});
+    FK.post({type: 'quick', action: 'start-server', model: fields.model, share: fields.share, slots: Number(fields.slots) || 4});
     FK.render(true);
   }
 
