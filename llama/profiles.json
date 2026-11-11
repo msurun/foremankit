@@ -241,5 +241,18 @@
     "note": "physical cores, t=8",
     "kv_cache": "q8_0",
     "reasoning": "off"
+  },
+  "amd ryzen 7 5800h with radeon graphics | nvidia geforce rtx 3070 laptop gpu | 8gb || qwen3.5-9b-q4_k_m": {
+    "host": "Neuron",
+    "tuned": "2026-11-09",
+    "model": "Qwen3.5-9B-Q4_K_M.gguf",
+    "ncmoe": null,
+    "threads": 8,
+    "cpu_mask": null,
+    "ctx": 16384,
+    "tg_tok_s": 45.9,
+    "pp_tok_s": 1445,
+    "ram_gib": 60,
+    "note": "physical cores, t=8"
   }
 }

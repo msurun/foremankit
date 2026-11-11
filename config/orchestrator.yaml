@@ -108,13 +108,13 @@ trim:
 #   context: window in tokens (the session-length hint uses it). trim: optional gateway_trim overrides (default none).
 upstreams:
   codex:
-    enabled: false
+    enabled: true
     format: chatgpt
     auth: codex
     base_url: https://chatgpt.com/backend-api/codex
     ceiling: internal
     # Confirm the real model slug with GET /models for the logged-in plan.
-    models: {opus: gpt-5-codex, sonnet: gpt-5-codex, haiku: gpt-5-codex}
+    models: {opus: gpt-6.1-sol, sonnet: gpt-6.1-terra, haiku: gpt-6-luna}
   deepseek:
     url: https://api.deepseek.com/anthropic
     key_env: DEEPSEEK_API_KEY
