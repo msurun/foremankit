@@ -21,6 +21,16 @@ from .agent_scope import Change
 IDENTITY = ["-c", "user.name=foremankit-agent-run", "-c", "user.email=agent-run@foremankit.invalid"]
 
 
+def identity(cwd: Path) -> list[str]:
+    """Commit identity flags: none when the repository already has `user.email` (the owner's identity, so a CLA
+    bot can match the commits to a signer); the placeholder IDENTITY only for a repository without one."""
+    try:
+        configured = git(["config", "user.email"], cwd).strip()
+    except AgentGitError:
+        configured = ""
+    return [] if configured else IDENTITY
+
+
 class AgentGitError(RuntimeError):
     """A git command failed (not a repository, branch exists, commit hook refused...)."""
 
@@ -98,7 +108,7 @@ def _merge_dependencies(project: Path, worktree: Path, commits: Sequence[str]) -
     with git_lock(project):
         for commit in commits:
             # Disable signing and prompts so unattended merges need no user input.
-            git([*IDENTITY, "-c", "commit.gpgSign=false", "merge", "--no-edit", commit], worktree)
+            git([*identity(worktree), "-c", "commit.gpgSign=false", "merge", "--no-edit", commit], worktree)
 
 
 def stage_all(worktree: Path) -> None:
@@ -150,5 +160,5 @@ def commit_all(worktree: Path, base: str, message: str) -> bool:
     git(["reset", "--soft", base], worktree)
     if not git(["diff", "--cached", "--name-only"], worktree).strip():
         return False
-    git([*IDENTITY, "commit", "-q", "-m", message], worktree)
+    git([*identity(worktree), "commit", "-q", "-m", message], worktree)
     return True
