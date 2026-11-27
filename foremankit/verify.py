@@ -16,6 +16,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import verify_roots
+
 OUTPUT_TAIL_CHARS = 6000          # how much of a failing command's output is sent back to the model
 FORBIDDEN_NAMES = {".env", ".git", ".ssh"}
 
@@ -36,18 +38,24 @@ def check_target(target: str, project: Path) -> Path:
     return path
 
 
-def check_folder(folder: str, project: Path) -> Path:
-    """The folder the check runs in: `project` itself when empty, else a relative, existing, unprotected folder inside it."""
+def check_folder(folder: str, project: Path, extra_roots: list[Path] | None = None) -> Path:
+    """The folder the check runs in: `project` itself when empty, else a relative, existing, unprotected folder inside it.
+    An absolute folder is accepted only inside one of `extra_roots` (routing.yaml verify.extra_roots), same checks."""
     if not folder:
         return project
+    base = project.resolve()
     if Path(folder).is_absolute():
-        raise VerifyError("verify_cwd must be a path relative to the project folder")
-    path = (project / folder).resolve()
-    if path != project.resolve() and project.resolve() not in path.parents:
+        root = verify_roots.matching_root(folder, extra_roots or [])
+        if root is None:
+            raise VerifyError("verify_cwd must be a path relative to the project folder "
+                              "(or inside routing.yaml verify.extra_roots)")
+        base = root
+    path = (base / folder).resolve()
+    if path != base and base not in path.parents:
         raise VerifyError(f"verify_cwd {folder!r} is outside the project folder")
     if not path.is_dir():
         raise VerifyError(f"verify_cwd {folder!r} is not a folder")
-    if any(part in FORBIDDEN_NAMES for part in path.relative_to(project.resolve()).parts):
+    if any(part in FORBIDDEN_NAMES for part in path.relative_to(base).parts):
         raise VerifyError(f"verify_cwd {folder!r} points at a protected folder")
     return path
 
@@ -166,7 +174,13 @@ def extract_code(answer: str, target: str) -> str | None:
 
 def resolve_executable(name: str, project: Path) -> str:
     """The program to start. A path with a slash (`.venv/Scripts/python`) is taken relative to the PROJECT folder, not to
-    the folder foremankit was started from, and on Windows the missing `.exe` is added; a bare name is looked up on PATH."""
+    the folder foremankit was started from, and on Windows the missing `.exe` is added; a bare name is looked up on PATH.
+    On Windows `bash`/`sh` is Git Bash (PATH often finds the WSL launcher, which cannot see Windows paths)."""
+    shell = verify_roots.windows_shell(name)
+    if shell == "":
+        raise VerifyError(f"{name}: Git Bash not found (install Git for Windows or set {verify_roots.GIT_BASH_ENV})")
+    if shell:
+        return shell
     if "/" not in name:
         return shutil.which(name) or name
     if Path(name).is_absolute():

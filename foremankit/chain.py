@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from . import budget, delegation, netguard, prompting, reasoning
+from . import budget, delegation, local_lane, netguard, prompting, reasoning
 from .price_order import order_by_price
 from .records import (
     MAX_OUTPUT_CAP,
@@ -84,11 +84,20 @@ class ChainRun:
         self.exclude = exclude
         self.ctx, self.notes = prepare_context(router, request)
         self.resume = self._load_resume(request)
-        self.chain = ([self.resume.chain_entry] if self.resume else self._ordered_chain())
+        pool = router.nodes()
+        self.chain = ([self.resume.chain_entry] if self.resume else self._lane_chain(request, pool))
         self.attempts = 0
-        self.nodes = {node.name: node for node in router.nodes()}
+        self.nodes = {node.name: node for node in pool}
         self.skipped: list[str] = []
         self.deferred: list[str] = []
+
+    def _lane_chain(self, request: TaskRequest, pool: list[Any]) -> list[str]:
+        """The chain after the local-lane rules: a named `node` replaces it (refused when that node may not see the
+        data), `lane` keeps only its local or only its cloud entries, local_first moves the local pool to the front."""
+        if request.node:
+            return local_lane.pinned_chain(pool, request.node, self.ctx.sensitivity)
+        chain = local_lane.local_first(self.router.routing, self.ctx.kind, self.ctx.sensitivity, self._ordered_chain())
+        return local_lane.restrict_lane(chain, request.lane)
 
     def _ordered_chain(self) -> list[str]:
         """The chain of the task; for the kinds listed under `price_order` in routing.yaml its paid entries are

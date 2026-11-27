@@ -11,7 +11,7 @@ DEFAULT_MODEL_VENDORS = {
     "codex": "openai", "claude": "anthropic", "qwen": "alibaba", "llama": "meta",
     "mistral": "mistral", "kimi": "moonshot", "glm": "zhipu",
 }
-RUNNER_VENDORS = {"agy": "google", "codex": "openai"}
+RUNNER_VENDORS = {"agy": "google", "codex": "openai", "local": "local"}   # local = own hardware
 
 
 def vendor_of_provider(name: str, providers: dict) -> str:

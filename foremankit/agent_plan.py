@@ -12,7 +12,7 @@ import yaml
 
 from foremankit.agent_overlap import overlapping_pairs
 
-VALID_RUNNERS = ("auto", "agy", "opencode", "codex")
+VALID_RUNNERS = ("auto", "agy", "opencode", "codex", "local")   # local: one `target` file by a local-LLM node
 VALID_SENSITIVITIES = ("normal", "internal")
 DEFAULT_RUNNER = "auto"
 DEFAULT_SENSITIVITY = "normal"
@@ -34,6 +34,7 @@ class PlanTask:
     model: str = ""
     sensitivity: str = DEFAULT_SENSITIVITY
     depends_on: tuple[str, ...] = ()
+    target: str = ""               # the one file a `runner: local` task writes (relative to the repository)
 
 
 def parse_plan(data: Any) -> list[PlanTask]:
@@ -78,6 +79,7 @@ def _parse_task_item(raw: Any, seen_ids: set[str]) -> PlanTask:
         model=model,
         sensitivity=sensitivity,
         depends_on=depends_on,
+        target=_validate_target(raw, task_id, runner),
     )
 
 
@@ -138,6 +140,19 @@ def _validate_sensitivity(raw: dict[str, Any], task_id: str, runner: str) -> str
     if sensitivity == "internal" and runner == "opencode":
         raise PlanError(f"task '{task_id}': internal data may never go to {runner}")
     return sensitivity
+
+
+def _validate_target(raw: dict[str, Any], task_id: str, runner: str) -> str:
+    """The optional single `target` file; required for `runner: local` (a local node writes exactly one file)."""
+    target = raw.get("target") or ""
+    if not isinstance(target, str):
+        raise PlanError(f"task '{task_id}' target must be a file path")
+    target = target.strip()
+    if target and (Path(target).anchor or ".." in Path(target).parts):
+        raise PlanError(f"task '{task_id}' target must be a relative path inside the repository")
+    if runner == "local" and not target:
+        raise PlanError(f"task '{task_id}': runner local needs a single 'target' file")
+    return target
 
 
 def _validate_depends_on_list(raw: dict[str, Any], task_id: str) -> tuple[str, ...]:

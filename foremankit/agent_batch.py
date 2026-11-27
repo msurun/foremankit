@@ -356,6 +356,7 @@ def _dispatch_run(plan: _TaskPlan, state: _BatchState) -> dict[str, Any]:
         model=plan.task.model,
         sensitivity=plan.task.sensitivity,
         base=plan.base,
+        target=plan.task.target,
     )
     try:
         report = state.context.run_one(job)

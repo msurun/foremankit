@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from . import local_lane, race
 from .caller import Caller
 from .candidates import CandidateBuilder
 from .chain import ChainRun
@@ -104,14 +105,22 @@ class Router:
         the code; grounded blocker findings go back to the author once."""
         request = TaskRequest(task, kind, sensitivity, **options)
         spec = make_verify_spec(self.routing, request)   # refuse a bad request before any model is paid
-        result = self.run_chain(request)
-        if spec:
-            result = verify_with_handoffs(self, result, request, spec)
+        result = self._answer_and_check(request, spec)
         if request.review:
             self.reviewer.run(result, request, spec)
         if not result.get("dry_run"):
             self.log.write(build_outcome(result, request.kind))
         return {key: value for key, value in result.items() if not key.startswith("_")}
+
+    def _answer_and_check(self, request: TaskRequest, spec: Any) -> dict[str, Any]:
+        """The checked answer: in race mode (routing.yaml local_lane.race) the local and the cloud lane run at once and
+        the first verified answer wins; otherwise the chain, then the check with its handoffs."""
+        racing = (spec is not None and not request.node and not request.lane
+                  and local_lane.race_enabled(self.routing, request.kind, request.sensitivity, request.race))
+        if racing:
+            return race.race(self, request, spec)
+        result = self.run_chain(request)
+        return verify_with_handoffs(self, result, request, spec) if spec else result
 
     def run_chain(self, request: TaskRequest, exclude: tuple[str, ...] = ()) -> dict[str, Any]:
         """The result of the first source of the chain that answers. `exclude` = sources that must not serve it."""

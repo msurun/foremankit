@@ -20,7 +20,7 @@ from .state import state_lock_identity, utc_day
 
 UpdateResult = TypeVar("UpdateResult")
 
-DEFAULT_MAX_PARALLEL = {"opencode": 3, "agy": 1, "codex": 1}
+DEFAULT_MAX_PARALLEL = {"opencode": 3, "agy": 1, "codex": 1, "local": 2}
 DEFAULT_SLOTS = 1
 DEFAULT_COOLDOWN_S = 1800.0
 DEFAULT_BACKOFF_S = [1800, 3600, 7200, 18000]

@@ -71,7 +71,7 @@ def _available(runner: Runner, sensitivity: str, settings: dict) -> bool:
     """Apply switches, quota pauses and the actual runner's data ceiling."""
     if sensitivity == "private" or not runner.eligible(sensitivity):
         return False
-    if agent_switch.refusal(StateStore().load(), runner.name):
+    if runner.name in agent_switch.RUNNERS and agent_switch.refusal(StateStore().load(), runner.name):
         return False
     state = agent_quota.load_state(agent_quota.state_path())
     return agent_quota.can_start(state, runner.name, time.time(), settings)[0]
@@ -88,7 +88,17 @@ def _runners(config: dict, injected: dict[str, Runner] | None) -> dict[str, Runn
         except RunnerError:
             # A missing runner configuration is normal on single-vendor machines.
             continue
+    runners["local"] = _local_reviewer(config)
     return runners
+
+
+def _local_reviewer(config: dict) -> Runner:
+    """The local-LLM pool as a cheap first-pass reviewer (`--reviewer local`); it reads the review input file."""
+    from .agent_local import LocalRunner, router_ask
+    from .router import Router
+    runner = LocalRunner(router_ask(Router(config), "internal"))
+    runner.input_file = INPUT_FILE
+    return runner
 
 
 def choose_reviewer(entry: dict, requested: str, config: dict,

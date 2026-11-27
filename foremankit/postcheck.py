@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import codecheck, netguard, review
+from . import codecheck, netguard, review, verify_roots
 from . import verify as verify_module
 from .records import CallContext, ReviewJob, RouterError, TaskRequest, VerifySpec
 from .vendors import VENDOR_PREFIX, vendor_of_provider
@@ -40,7 +40,7 @@ def make_verify_spec(routing: dict[str, Any], request: TaskRequest) -> VerifySpe
     if not request.verify:
         return None
     allowed = (routing.get("verify") or {}).get("allowed_commands") or []
-    folder = verify_module.check_folder(request.verify_cwd, Path.cwd())
+    folder = verify_module.check_folder(request.verify_cwd, Path.cwd(), verify_roots.extra_roots(routing))
     tokens = verify_module.split_command(request.verify, allowed, folder)
     path = verify_module.check_target(request.verify_target, folder)
     return VerifySpec(request.verify, request.verify_target, tokens, path, folder)

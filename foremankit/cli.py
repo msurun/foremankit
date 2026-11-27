@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import local_queue_cli
 from .config import ConfigError
 from .delegation import CATEGORIES, describe, set_switch
 from .formatting import format_result, format_review, format_status
@@ -267,7 +268,8 @@ def cmd_delegate(router: Router, args: argparse.Namespace) -> int:
     result = router.delegate(args.task, args.kind, args.sensitivity, context_files=args.files,
                              system_hint=args.hint, max_output_tokens=args.max_output_tokens,
                              escalate=args.escalate, allow_cost=args.allow_cost, verify=args.verify,
-                             verify_target=args.verify_target, verify_cwd=args.verify_cwd, review=args.review)
+                             verify_target=args.verify_target, verify_cwd=args.verify_cwd, review=args.review,
+                             node=args.node)
     print(format_result(result))
     return 0
 
@@ -668,7 +670,7 @@ def _read_jobs(path: Path) -> list[dict[str, Any]]:
 
 COMMANDS = {"agent-autopilot": cmd_agent_autopilot, "agent-plan": cmd_agent_plan, "agent-review": cmd_agent_review, "orchestrator": cmd_orchestrator, "delegation": cmd_delegation, "supervisor": cmd_supervisor, "supervise": cmd_supervise, "agent-run": cmd_agent_run, "agent-run-batch": cmd_agent_run_batch, "agent-merge": cmd_agent_merge, "agent-ask": cmd_agent_ask, "agent-ask-batch": cmd_agent_ask_batch, "status": cmd_status, "models": cmd_models, "stats": cmd_stats, "llm": cmd_llm, "nodes": cmd_nodes,
             "check": cmd_check, "regress": cmd_regress, "review": cmd_review, "profile": cmd_profile, "delegate": cmd_delegate,
-            "sessions": cmd_sessions, "kaggle": cmd_kaggle}
+            "sessions": cmd_sessions, "kaggle": cmd_kaggle, "local-queue": local_queue_cli.cmd_local_queue}
 
 
 # ---------------------------------------------------------------- argument parser
@@ -775,6 +777,7 @@ def _add_delegate_parser(sub: Any) -> None:
                           help="the file the answer is written to and the check runs against")
     delegate.add_argument("--verify-cwd", default="",
                           help="folder inside the project the check runs in; --verify and --verify-target are relative to it")
+    delegate.add_argument("--node", default="", help="run on this local node only (nodes.yaml name, me = this machine)")
 
 
 def _add_agent_batch_parsers(sub: Any) -> None:
@@ -818,7 +821,7 @@ def _add_agent_review_parser(sub: Any) -> None:
     """Register branch or report-entry selection and reviewer output options."""
     parser = sub.add_parser("agent-review", help="read-only review by a different model vendor")
     parser.add_argument("source", help="agent-run/branch or report.json#task-id")
-    parser.add_argument("--reviewer", default="auto", choices=["auto", "codex", "agy", "opencode"])
+    parser.add_argument("--reviewer", default="auto", choices=["auto", "codex", "agy", "opencode", "local"])
     parser.add_argument("--project", default=".")
     parser.add_argument("--report", default="", help="report identifying the branch author")
     parser.add_argument("--json", action="store_true")
@@ -861,6 +864,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_agent_review_parser(sub)
     _add_agent_planner_parser(sub)
     _add_agent_autopilot_parser(sub)
+    local_queue_cli.add_parser(sub)
     return parser
 
 

@@ -50,13 +50,14 @@ class AgentRunJob:
     check_cwd: str = ""
     keep_worktree: bool = False
     base: str = ""                 # branch or commit to start from; empty = HEAD of the project
+    target: str = ""               # runner local: the one file the local node writes
 
 
 def agent_run(job: AgentRunJob, runner: Runner | None = None, log: CallLog | None = None) -> dict[str, Any]:
     """Run the job and return the report (see `render_text`). `runner` is injectable for tests."""
     config = load_config()
     try:
-        runner = runner or make_runner(job.runner, config, job.model)
+        runner = runner or _make_runner(job, config)
     except RunnerError as error:
         raise AgentRunError(str(error)) from error
     _refuse(job, runner)
@@ -64,6 +65,18 @@ def agent_run(job: AgentRunJob, runner: Runner | None = None, log: CallLog | Non
     report = _Run(job, runner, config, tokens).execute()
     (log or CallLog()).write(_outcome(report))
     return report
+
+
+def _make_runner(job: AgentRunJob, config: dict[str, Any]) -> Runner:
+    """The CLI runner of the job; `local` sends the task and its one target file to the local-LLM pool instead of
+    opencode (whose own system prompt fills most of a local model's context)."""
+    if job.runner != "local":
+        return make_runner(job.runner, config, job.model)
+    from .agent_local import LocalRunner, router_ask
+    from .router import Router
+    if not job.target:
+        raise RunnerError("runner local needs a target file")
+    return LocalRunner(router_ask(Router(config), job.sensitivity, job.model), job.target, model=job.model or "llm")
 
 
 def _refuse(job: AgentRunJob, runner: Runner) -> None:

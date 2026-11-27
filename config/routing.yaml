@@ -178,11 +178,26 @@ reference:
 # verify="<command>" + verify_target="<file>" on a delegate call: the answer is written to that file, the command runs, and
 # failures go back to the same model (max_rounds times). The file is only left changed when the command passes.
 # The command comes from an agent, so it must START with one of these prefixes; it runs without a shell, in the project folder.
+# Local lane (2026-11-26, owner: local models are free and more reliable than the free clouds; route most work to them).
+# local_first: for these kinds at sensitivity normal the local pool goes to the FRONT of the chain; a failed check or a
+# timeout still falls back to the rest of the chain (verify.handoffs). internal/private already start local (build_chain).
+# node_slots: parallel tasks per node for `foremankit local-queue` (its own threads, no lock shared with agent-run/delegate;
+# llama-server queues anything above its own --parallel). race: a one-file task with a check runs on the local lane and
+# the cloud lane at once, the first verified answer wins (costs a cloud call per task, so off by default).
+local_lane:
+  local_first: true
+  kinds: [bulk_code, quick, summarize]
+  node_slots: {default: 1}
+  race: false
+
 verify:
   max_rounds: 1       # fix rounds on the SAME model (was 2; 2026-10-28: codestral failed 2 rounds in a row and nobody else tried)
   handoffs: 2         # 2026-10-28: then the task + last failure goes to the next source of the chain (failed ones excluded)
   timeout_s: 300
   conventions: true   # 2026-10-11: after the command passes, a .py target must also pass `foremankit check` (config/conventions.md); the author fixes it, not Claude
+  # Absolute verify_cwd folders accepted outside the project folder (same checks: existing, resolved, no .git/.env/.ssh).
+  # Example: ["~/AppData/Local/Temp"]. Empty = only folders inside the project (put worktrees under <project>/_wt/).
+  extra_roots: []
   allowed_commands:
     - python -m pytest
     - .venv/Scripts/python -m pytest
@@ -222,7 +237,7 @@ agent_run:
   conventions_check: warn    # Report mechanical issues; fail blocks acceptance, off skips.
   check_timeout_s: 600
   # Parallel runs per runner and the agy subscription quota (15/day is a guess: measure, then correct).
-  max_parallel: {opencode: 3, agy: 1, codex: 1}
+  max_parallel: {opencode: 3, agy: 1, codex: 1, local: 2}   # local: `runner: local` plan tasks (one target file each)
   quota:
     # 15 runs/day was only a guess; display it as a soft limit instead of blocking runs.
     agy: {soft_runs_per_day: 15, backoff_s: [1800, 3600, 7200, 18000]}

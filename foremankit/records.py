@@ -58,6 +58,9 @@ class TaskRequest:
     review: bool = False
     continue_from: str = ""       # id of a cut-off answer in .agent-out to finish (same task, same model)
     max_continuations: int = 0    # extra continuation rounds for this call (0 = routing.yaml calls.max_continuations)
+    node: str = ""                # pin the task to one local node of config/nodes.yaml ("me" = this machine); see local_lane
+    lane: str = ""                # "" = the kind's chain, "local" = only its local nodes, "cloud" = everything else
+    race: bool = False            # run the local and the cloud lane at once, first verified answer wins (local_lane.race)
 
 
 @dataclass(frozen=True)
