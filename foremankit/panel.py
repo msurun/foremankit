@@ -58,6 +58,7 @@ from foremankit import (
     panel_agent_runs,
     presets,
     pricing,
+    strata,
     upstream,
 )
 from foremankit import delegation as delegation_module
@@ -169,7 +170,13 @@ def server_status() -> dict[str, Any]:
         return {"up": False, "starting": server_process_running()}
     settings = props.get("default_generation_settings", {})
     return {"up": True, "model": props.get("model_alias") or props.get("model_path", "?"), "n_ctx": settings.get("n_ctx"),
-            "slots": props.get("total_slots")}
+            "slots": props.get("total_slots"), "engine": "strata" if strata_serving() else "llama.cpp"}
+
+
+def strata_serving() -> bool:
+    """True when the server on SERVER_URL is Strata (its /health names the service), not llama-server."""
+    health = probe(SERVER_URL.rstrip("/") + "/health")
+    return bool(health) and health.get("service") == "strata"
 
 
 def context_usage() -> dict[str, Any] | None:
@@ -223,7 +230,7 @@ def list_models() -> list[dict[str, Any]]:
     entries = [model_entry(path, profiles, machine) for path in files]
     for entry in entries:
         entry["fits"] = model_fits(entry, total_memory_gib)
-    return entries
+    return entries + strata.list_models()   # Strata folders (split GGUF, RAM/SSD offload) after the llama.cpp files
 
 
 def gpu_memory_gib() -> float | None:
@@ -1330,7 +1337,7 @@ def launcher_arguments(model: str, share: bool, slots: int) -> str:
     script = LLAMA / "start-llama.ps1"
     share_flag = ",'-Share'" if share else ""
     return (f"'-NoProfile','-ExecutionPolicy','Bypass','-File','\"{ps_quote(script)}\"','-Model','{ps_quote(model)}',"
-            f"'-NoMenu','-Replace','-Slots','{slots}'{share_flag}")
+            f"'-NoMenu','-Replace','-MaxCtx','-Slots','{slots}'{share_flag}")   # -MaxCtx: dense models fill free VRAM
 
 
 def start_server(model: str, share: bool = False, slots: int = SLOTS_DEFAULT) -> str:
@@ -1340,7 +1347,11 @@ def start_server(model: str, share: bool = False, slots: int = SLOTS_DEFAULT) ->
     `slots` is passed as -Slots (llama-server -np); the context is shared between the slots."""
     if not model:
         raise ValueError("choose a model first")
+    if strata.is_strata_model(model):
+        return start_strata(model, share)
     check_slots(slots)
+    if strata_serving():
+        strata.stop()   # both serve on port 8080; -Replace only swaps a llama-server
     log = Path(tempfile.gettempdir()) / SERVER_LOG
     log.write_text("", encoding="utf-8")
     Path(f"{log}.err").write_text("", encoding="utf-8")
@@ -1359,6 +1370,20 @@ def start_server(model: str, share: bool = False, slots: int = SLOTS_DEFAULT) ->
     return f"starting {model} with {slots} slot(s){shared} (log: {log}); loading takes about a minute"
 
 
+def stop_llama_server() -> None:
+    """Stop every llama-server process of this machine."""
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force"], check=False)
+
+
+def start_strata(model: str, share: bool) -> str:
+    """Serve a Strata model folder on port 8080: llama-server is stopped first (same port), the lab key guards -Share."""
+    stop_llama_server()
+    message = strata.start(model, share, read_lab_key() if share else None)
+    remember_slots(1)   # Strata with the DFlash2 drafter answers one request at a time
+    return message
+
+
 def run_quick(action: str, model: str = "", share: bool = False, slots: int = SLOTS_DEFAULT) -> str:
     """Execute a quick action and return one line saying what happened."""
     if action == "start-server":
@@ -1366,8 +1391,9 @@ def run_quick(action: str, model: str = "", share: bool = False, slots: int = SL
     if action in ("router-direct", "router-normal"):
         return set_direct_mode(action == "router-direct")
     if action == "stop-server":
-        subprocess.run(["powershell", "-NoProfile", "-Command",
-                        "Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force"], check=False)
+        stop_llama_server()
+        if strata_serving():
+            return "llama-server stopped; " + strata.stop()
         return "llama-server stopped"
     flag = {"start-router": [], "stop-router": ["-Stop"]}[action]
     result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",

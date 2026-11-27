@@ -63,7 +63,8 @@ def test_status_reports_router_server_and_role(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(panel, "port_open", lambda port: True)
     monkeypatch.setattr(panel, "probe", lambda url: {"model_alias": "m", "default_generation_settings": {"n_ctx": 4096}, "total_slots": 2})
     result = panel.status()
-    assert result["router"]["up"] and result["server"] == {"up": True, "model": "m", "n_ctx": 4096, "slots": 2}
+    assert result["router"]["up"] and result["server"] == {"up": True, "model": "m", "n_ctx": 4096, "slots": 2,
+                                                        "engine": "llama.cpp"}
     assert result["role"] == "worker" and json.dumps(result)
 
 

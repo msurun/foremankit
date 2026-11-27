@@ -69,6 +69,7 @@ param(
     [int]$ThinkBudget = 0,                     # >0: thinking on, at most this many thinking tokens per answer (not with -NoThink)
     [string]$KvCache = '',                     # e.g. q8_0: KV cache quantisation (overrides the profile); halves KV memory
     [switch]$NoKvOffload,                      # keep the KV cache in system RAM instead of VRAM (long context on a small GPU)
+    [switch]$MaxCtx,                           # dense models: -c 0 + llama-server --fit sizes the context to the free VRAM (layers stay on GPU); -Ctx wins, MoE keeps the profile ctx
     [switch]$Share,                           # lend this server to the other laptop(s) on the LAN (config/peers.yaml): key required
     [switch]$PrintOnly,
     [switch]$List,                             # list running llama-servers and exit
@@ -236,14 +237,16 @@ if ($prof) {
     Write-Warning "For the best speed run:  python `"$here\tune_llama.py`"  (about 15 min, on AC power); the next start picks the result up."
 }
 if ($Ctx -le 0) { $Ctx = 32768 }
+# --fit only adjusts arguments the user left unset: with -ngl 99 it aborts, so -MaxCtx drops -ngl and -c.
+# Measured 2026-11-12 (9B dense, 3 slots): fit chose 42k total, all layers on GPU, same speed; MoE would trade experts for ctx.
+$fitCtx = $MaxCtx -and $NCpuMoe -lt 0 -and -not $PSBoundParameters.ContainsKey('Ctx')
+if ($MaxCtx -and -not $fitCtx) { Write-Warning "-MaxCtx ignored (MoE profile or explicit -Ctx): using ctx $Ctx." }
 
 $argv = @(
     '--model', $Model,
     '--alias', $Alias,
     '--host', $(if ($Share) { '0.0.0.0' } else { '127.0.0.1' }),   # localhost only unless -Share (then a key is required)
     '--port', $Port,
-    '-c', $Ctx,
-    '-ngl', 99,
     '--load-mode', 'none',
     '--jinja',
     '-fa', 'on',
@@ -251,6 +254,8 @@ $argv = @(
     '--temp', $Temp, '--top-p', 0.95, '--top-k', 20, '--min-p', 0,
     '--no-webui'
 )
+if ($fitCtx) { $argv += @('-c', 0, '--fit-ctx', ($Slots * 4096), '--fit-target', 512) }   # floor 4k per slot, 512 MiB VRAM margin
+else         { $argv += @('-c', $Ctx, '-ngl', 99) }
 if ($NCpuMoe -ge 0) { $argv += @('--n-cpu-moe', $NCpuMoe) }          # otherwise --fit (default on) decides the offload
 if ($Threads -gt 0) { $argv += @('-t', $Threads, '-tb', $Threads) }
 if ($CpuMask)       { $argv += @('-C', $CpuMask, '--cpu-strict', 1) }

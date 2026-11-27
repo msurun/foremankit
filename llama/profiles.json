@@ -249,10 +249,11 @@
     "ncmoe": null,
     "threads": 8,
     "cpu_mask": null,
-    "ctx": 16384,
+    "ctx": 49152,
     "tg_tok_s": 45.9,
     "pp_tok_s": 1445,
     "ram_gib": 60,
-    "note": "physical cores, t=8"
+    "note": "physical cores, t=8",
+    "ctx_note": "2026-11-12: KV ~32 KB/token, 49152 = 7.6/8 GB; 73728 spills to shared RAM (prompt stalls)"
   }
 }

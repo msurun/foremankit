@@ -58,6 +58,15 @@ nodes:
     learn: true                # this laptop is switched between models (start-llama.ps1 menu: 35B MoE ~28 tok/s, 4-7B dense 60+),
                                # so the speed is learned from real calls; the written numbers are the 35B Q4_K_XL profile (64k ctx)
     speed: {prompt_tps: 230, gen_tps: 28, expected_output_cap: 1500, max_seconds: 300}  # 2026-10-30 trial: was 150
+  elitedesk:
+    # HP EliteDesk 705 G4 mini (Ubuntu) + Tesla P100 16 GB (Pascal, CUDA 12 build). Server: llama/start-llama-hp.sh
+    # (llama-server on the P100 alone; stop the llama-rpc unit first, the GPU cannot serve both).
+    hostname: marcin-hp-elitedesk-705-g4
+    priority: 3                # our own hardware, after both laptops
+    lan: ["https://marcin-hp-elitedesk-705-g4.taila6400e.ts.net"]  # exposed via tailscale serve (HTTPS)
+    preferred_models: ["qwen3.8-27b"]   # Qwen3.8-27B-UD-IQ3_S, draft-MTP
+    learn: true
+    speed: {prompt_tps: 200, gen_tps: 29, expected_output_cap: 1500, max_seconds: 300}  # 2026-11-26: 3.2k prompt 202 tok/s, gen 29-39
   kaggle:
     # Free Kaggle notebook as a stop-gap: TPU v5e-8 (qwen3.8-27B, vllm-tpu) or GPU 2xT4 (qwen3.8-27B, llama-server).
     # The URL changes every session; the node uses the same env var for both:

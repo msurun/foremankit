@@ -113,6 +113,7 @@ def test_models_query_gpu_total_once(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "second.gguf").write_bytes(b"x")
     monkeypatch.setattr(panel, "LLAMA", tmp_path)
     monkeypatch.delenv("FOREMANKIT_MODELS_DIR", raising=False)
+    monkeypatch.delenv("FOREMANKIT_STRATA_MODELS", raising=False)
     monkeypatch.setattr(panel, "load_profiles", lambda: ({}, "machine"))
     query = Mock(return_value=CompletedProcess([], 0, stdout="8192\n"))
     monkeypatch.setattr(panel.subprocess, "run", query)

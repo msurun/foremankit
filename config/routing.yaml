@@ -201,6 +201,8 @@ verify:
     - ./ForemanKit/.venv/Scripts/foremankit check
     - ./ForemanKit/.venv/Scripts/python -m pytest
     - ./ForemanKit/.venv/Scripts/python -m ruff check
+    # Crosscut worktrees: tests against the worktree sources (the repo .venv has editable installs of the main checkout)
+    - bash C:/Users/regiz/cc-wt-check.sh
 
 # `foremankit agent-run` (multi-file agentic tasks in a git worktree): paths that make the report say REVIEW REQUIRED
 # (an independent review before merge is mandatory for security code), and the timeout of our own check run.
