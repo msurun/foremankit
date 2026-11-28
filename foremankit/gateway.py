@@ -36,6 +36,7 @@ from foremankit import (
     pricing,
     provider_schema,
     providers,
+    nodes,
     upstream,
     virtual_clear,
 )
@@ -104,6 +105,22 @@ def settings() -> dict[str, Any]:
     return {**merged, "local_url": target["url"]} if target else merged
 
 
+def pinned_url(model: str | None, cfg: dict[str, Any]) -> str | None:
+    """llama-server URL of a local model pinned to one machine (orchestrator.yaml `local_targets`: {model: {node|url}}),
+    else None. A pinned model ignores the panel's orchestrator choice, so sessions on different machines run in parallel."""
+    spec = (cfg.get("local_targets") or {}).get(model or "")
+    if not isinstance(spec, dict):
+        return None
+    return spec.get("url") or nodes.node_url(str(spec.get("node", "")))
+
+
+def for_model(cfg: dict[str, Any], model: str | None) -> dict[str, Any]:
+    """Settings for one request: a pinned model gets its machine's URL and is marked `pinned` (own state file, no role check)."""
+    if model not in (cfg.get("local_targets") or {}):
+        return cfg
+    return {**cfg, "local_url": pinned_url(model, cfg) or "", "pinned": model}
+
+
 def read_prompt(cfg: dict[str, Any]) -> str:
     """Text of the orchestrator prompt file with {language} filled in, or '' when it is missing."""
     try:
@@ -138,21 +155,28 @@ class Call:
 
 
 WINDOW_CACHE_SECONDS = 30
-_window_cache: dict[str, Any] = {"at": 0.0, "value": None, "url": ""}
+_window_cache: dict[str, tuple[float, int | None]] = {}   # URL -> (time read, n_ctx)
 
 
 def server_window(cfg: dict[str, Any]) -> int | None:
     """Context size the running llama-server really has (/props n_ctx), cached; None when it cannot be read."""
-    if _window_cache["url"] == cfg["local_url"] and time.time() - _window_cache["at"] < WINDOW_CACHE_SECONDS:
-        return _window_cache["value"]
+    url = cfg["local_url"]
+    if url in _window_cache and time.time() - _window_cache[url][0] < WINDOW_CACHE_SECONDS:
+        return _window_cache[url][1]
     try:
         headers = {"authorization": f"Bearer {peer_key()}"} if peer_key() else {}
-        props = httpx.get(cfg["local_url"].rstrip("/") + "/props", headers=headers, timeout=1.0).json()
+        props = httpx.get(url.rstrip("/") + "/props", headers=headers, timeout=1.0).json()
         value = int(props["default_generation_settings"]["n_ctx"])
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         value = None
-    _window_cache.update(at=time.time(), value=value, url=cfg["local_url"])
+    _window_cache[url] = (time.time(), value)
     return value
+
+
+def context_file(cfg: dict[str, Any]) -> str:
+    """State file with the local window fill: shared name for this PC / panel target, own name for a pinned model,
+    so two parallel local sessions never mix their fill levels (hooks/session_length_reminder.py reads the shared one)."""
+    return f"gateway_context-{cfg['pinned']}.json" if cfg.get("pinned") else "gateway_context.json"
 
 
 def record_usage(tokens: int, cfg: dict[str, Any]) -> None:
@@ -165,7 +189,7 @@ def record_usage(tokens: int, cfg: dict[str, Any]) -> None:
         return
     usage = {"tokens": tokens, "window": int(window), "time": time.time()}
     try:
-        (state_dir() / "gateway_context.json").write_text(json.dumps(usage), encoding="utf-8")
+        (state_dir() / context_file(cfg)).write_text(json.dumps(usage), encoding="utf-8")
     except OSError:
         pass   # a missing hint must never fail the request
 
@@ -470,8 +494,11 @@ def local_role() -> str:
     return role if role in ("orchestrator", "worker", "both") else DEFAULT_ROLE
 
 
-def refusal() -> str | None:
-    """Why a request to the local model must be refused right now, or None when it may go through."""
+def refusal(cfg: dict[str, Any] | None = None) -> str | None:
+    """Why a request to the local model must be refused right now, or None when it may go through.
+    A pinned model is never refused by this PC's role, only when its machine has no address."""
+    if cfg and cfg.get("pinned"):
+        return None if cfg.get("local_url") else f"no address for the machine of {cfg['pinned']} (orchestrator.yaml local_targets / nodes.yaml)"
     if orchestrator_target() is None and local_role() == "worker":
         return "the local server works as a worker (delegated tasks only); switch it to orchestrator in the ForemanKit panel"
     return None
@@ -1135,11 +1162,12 @@ async def handle(request: Request) -> Response:
         if fallback[0]:
             return await handle_external(request, body, cfg, fallback)
     model = data.get("model") if data else None
+    cfg = for_model(cfg, model)
     call = Call(request.url.path, model, model in cfg["local_models"], time.time())
     if data is not None:
         localize_cloud_subagent(call, data, cfg)
         record_main_loop(call, data, cfg)
-    reason = refusal() if call.local and not side else None
+    reason = refusal(cfg) if call.local and not side else None
     if reason:
         call.log(503)
         return switched_off(reason)
