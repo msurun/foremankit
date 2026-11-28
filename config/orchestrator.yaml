@@ -1,8 +1,13 @@
 # Local orchestrator: the Claude Code plugin talks to the gateway (foremankit-gateway, port 8081), which sends requests
 # for `local_models` to the local llama-server and everything else unchanged to the Anthropic cloud.
-local_models: [claude-sonnet-5]        # "Sonnet 5" = local llama.cpp: routed to the local llama-server (in mode local); ids in model_routes go to their provider first
+local_models: [claude-sonnet-5, fm-hp]        # "Sonnet 5" = local llama.cpp: routed to the local llama-server (in mode local); ids in model_routes go to their provider first; fm-hp = pinned to the EliteDesk (local_targets)
 local_url: http://127.0.0.1:8080
 local_target: local-llm                  # model name sent to llama-server (it serves one model, whatever it is called)
+# Local models pinned to one machine, whatever the panel's orchestrator choice is: each Claude Code session picks its
+# machine by its /model row, so sessions on this PC and on the EliteDesk run in parallel. node = a name in nodes.yaml
+# (its first lan address + port), or url: http://... explicitly. claude-sonnet-5 is not listed: it follows the panel.
+local_targets:
+  fm-hp: {node: elitedesk}
 cloud_url: https://api.anthropic.com
 port: 8081
 context_tokens: 65536               # fallback only: the gateway reads the real window from the running llama-server (/props)
@@ -166,7 +171,7 @@ model_routes:
 
 # The Claude Code /model picker while the router is on (external preset): install.py writes this as `modelPicker` into
 # ~/.claude/settings.json and removes it when the router turns off. replace_built_in hides the built-in lineup, so the
-# picker shows Default + exactly these rows: 3 Anthropic models and 4 external providers (DeepSeek/Gemini tier comes
+# picker shows Default + exactly these rows: 3 Anthropic models, 4 external providers and 2 local machines (DeepSeek/Gemini tier comes
 # from the panel selectors). `behaves_as` is the model whose capabilities (context window) the row is assumed to have.
 model_picker:
   replace_built_in: true
@@ -178,7 +183,8 @@ model_picker:
     - {model: fm-gemini, label: "Gemini", description: "External (model: panel selector)", behaves_as: claude-sonnet-5-5}
     - {model: fm-kaggle, label: "Kaggle", description: "External, Qwen on Kaggle TPU/GPU (250k context)", behaves_as: claude-sonnet-5-5}
     - {model: fm-codex, label: "Codex", description: "ChatGPT subscription (enable upstream first)", behaves_as: claude-sonnet-5-5}
-    - {model: claude-sonnet-5, label: "Local LLM", description: "llama.cpp on this machine", behaves_as: claude-sonnet-5-5}
+    - {model: claude-sonnet-5, label: "Local LLM", description: "llama.cpp: this PC (or the panel's choice)", behaves_as: claude-sonnet-5-5}
+    - {model: fm-hp, label: "Local LLM · EliteDesk", description: "llama.cpp on the HP EliteDesk (P100)", behaves_as: claude-sonnet-5-5}
 
 # Tool inputs / shell commands matching these globs (or stems) are refused for every external orchestrator
 # (hooks/orchestrator_guard.py), e.g. exports of the process historian. Examples:

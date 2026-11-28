@@ -175,6 +175,18 @@ def _url(address: str, port: int) -> str:
     return f"http://{host}" if ":" in host else f"http://{host}:{port}"   # name or IPv4 + the node's llama-server port
 
 
+def node_url(name: str, nodes_cfg: dict[str, Any] | None = None) -> str | None:
+    """URL of node `name`'s llama-server: its first LAN address (the FOREMANKIT_NODE_<NAME>_LAN override applies)
+    with the node's port; None when the node or its address is unknown."""
+    cfg = load_nodes() if nodes_cfg is None else nodes_cfg
+    entry = (cfg.get("nodes") or {}).get(name)
+    addresses = _addresses(name, entry, "lan") if isinstance(entry, dict) else []
+    if not addresses:
+        return None
+    port = entry.get("port", (cfg.get("defaults") or {}).get("port", DEFAULT_LLM_PORT))
+    return _url(addresses[0], int(port))
+
+
 def _machine_speed(speed: dict[str, Any] | None) -> dict[str, Any] | None:
     """`speed` of THIS machine with overrides from LOCAL_LLM_GEN_TPS / LOCAL_LLM_PROMPT_TPS (invalid values are ignored)."""
     if not speed:
