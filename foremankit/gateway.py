@@ -48,6 +48,7 @@ from foremankit.config import (
 )
 from foremankit.gateway_trim import (
     is_main_loop,
+    merge_system_messages,
     request_chars,
     shape_request,
     system_text,
@@ -509,6 +510,8 @@ def prepare_body(call: Call, data: dict[str, Any] | None, body: bytes, cfg: dict
         if isinstance(data, Response):
             return data
     shaped, note = shape_local(data, cfg)
+    if "messages" in shaped:
+        shaped = {**shaped, "messages": merge_system_messages(shaped["messages"])}
     call.note += note
     window = int(server_window(cfg) or cfg.get("context_tokens") or 0)
     where = {"mode": "local", "model": shaped.get("model", ""), "window": window}
@@ -623,20 +626,26 @@ async def recorded_error(call: Call, response: httpx.Response, headers: dict[str
     """Return the provider's error unchanged, after saving request and answer so the cause can be read, not guessed."""
     answer = await response.aread()
     await response.aclose()
+    text = answer.decode("utf-8", "replace")
+    save_error_record(call, response.status_code, text)
+    print(f"   provider answer: {text[:300]}", flush=True)
+    return Response(answer, status_code=response.status_code, headers=headers)
+
+
+def save_error_record(call: Call, status: int, text: str) -> None:
+    """Write the request and the provider's answer to the gateway-errors folder, newest KEEP_ERRORS kept.
+    A missing record is ignored: it must never hide the error from the plugin."""
     try:
         folder = state_dir() / ERRORS_DIR
         folder.mkdir(exist_ok=True)
-        text = answer.decode("utf-8", "replace")
-        record = {"route": call.route or "side:cloud", "path": call.path, "status": response.status_code, "answer": text,
-                  "anthropic_beta": call.beta, "request": parse_body(call.sent)}
-        (folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{response.status_code}.json").write_text(
+        record = {"route": call.route or "side:cloud", "path": call.path, "status": status, "answer": text,
+                  "anthropic_beta": call.beta, "request": parse_body(call.sent or b"")}
+        (folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{status}.json").write_text(
             json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
         for old in sorted(folder.glob("*.json"))[:-KEEP_ERRORS]:
             old.unlink(missing_ok=True)
-        print(f"   provider answer: {text[:300]}", flush=True)
     except OSError:
-        pass   # a missing record must never hide the error from the plugin
-    return Response(answer, status_code=response.status_code, headers=headers)
+        pass
 
 
 def external_mode(cfg: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
@@ -1054,11 +1063,26 @@ def external_target(body: bytes, cfg: dict):
     return external if external and serves_picker_entry(body, cfg) else None
 
 
+def is_cloud_refusal(content: bytes) -> bool:
+    """True when a side answer is a safety refusal: JSON with stop_reason "refusal", or an SSE stream containing one.
+    Garbage input is never a refusal."""
+    if not isinstance(content, (bytes, bytearray)):
+        return False
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed.get("stop_reason") == "refusal"
+    return '"stop_reason":"refusal"' in "".join(content.decode("utf-8", "replace").split())
+
+
 async def side_to_cloud_first(request: Request, data: dict[str, Any], cfg: dict[str, Any]) -> Response | None:
     """Answer a toolless side request (auto-mode safety check, titles) from the cloud; None when it failed or refused."""
     url = target_url(request, cfg, local=False)
     call = Call(request.url.path, data.get("model"), False, time.time(), route="side:cloud")
     body = side_body(data, cfg)
+    call.sent = body
     try:
         resp = await client.send(client.build_request("POST", url, headers=upstream_headers(request, False),
                                                       content=body, timeout=cfg["side_cloud_timeout_s"]))
@@ -1068,6 +1092,10 @@ async def side_to_cloud_first(request: Request, data: dict[str, Any], cfg: dict[
     call.log(resp.status_code)
     if resp.status_code >= 400:
         print(f"   cloud side answer: {resp.text[:300]}", flush=True)
+        return None
+    if is_cloud_refusal(resp.content):
+        save_error_record(call, resp.status_code, resp.text[:2000])
+        print(f"   cloud side refusal, falling back: {resp.text[:300]}", flush=True)
         return None
     return Response(content=resp.content, status_code=resp.status_code, headers=_response_headers(resp))
 
@@ -1099,6 +1127,13 @@ async def handle(request: Request) -> Response:
     target = external_target(body, cfg)
     if target:
         return await handle_external_request(request, body, data, cfg, target, side)
+    if side:
+        answer = await side_to_cloud_first(request, data, cfg)
+        if answer is not None:
+            return answer
+        fallback = side_fallback_target(cfg, ("", {}))
+        if fallback[0]:
+            return await handle_external(request, body, cfg, fallback)
     model = data.get("model") if data else None
     call = Call(request.url.path, model, model in cfg["local_models"], time.time())
     if data is not None:

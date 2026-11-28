@@ -159,6 +159,20 @@ def trim_system_messages(messages: list[dict[str, Any]], headings: list[str]) ->
     return shaped
 
 
+SYSTEM_ROLES = ("system", "developer")
+
+
+def merge_system_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One system message at index 0 holding the text of every system/developer message (blank-line joined), the other
+    messages in their order: the local chat template rejects a system message after a user or assistant turn."""
+    if not any(message.get("role") in SYSTEM_ROLES for message in messages):
+        return messages
+    texts = [system_text(message.get("content")) for message in messages if message.get("role") in SYSTEM_ROLES]
+    rest = [message for message in messages if message.get("role") not in SYSTEM_ROLES]
+    joined = "\n\n".join(text for text in texts if text)
+    return [{"role": "system", "content": joined}] + rest if joined else rest
+
+
 def request_chars(data: dict[str, Any]) -> int:
     """Rough size of the prompt parts that matter (about 4 characters per token)."""
     parts = (data.get("system"), data.get("tools"), data.get("messages"))

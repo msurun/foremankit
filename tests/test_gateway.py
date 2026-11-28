@@ -88,6 +88,31 @@ def test_system_text_of_none_is_empty():
     assert trim.system_text(None) == ""
 
 
+def test_merge_system_messages_moves_a_mid_conversation_system_to_the_front():
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "system", "content": "env"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "developer", "content": [{"type": "text", "text": "mcp"}]},
+    ]
+    merged = trim.merge_system_messages(messages)
+    assert merged == [
+        {"role": "system", "content": "env\n\nmcp"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+    ]
+
+
+def test_merge_system_messages_without_system_is_unchanged():
+    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    assert trim.merge_system_messages(messages) == messages
+
+
+def test_merge_system_messages_already_correct_is_unchanged():
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
+    assert trim.merge_system_messages(messages) == messages
+
+
 # --- gateway_trim: keep_sections -------------------------------------------
 
 def test_keep_sections_picks_only_the_named_headings_case_insensitively():
@@ -428,6 +453,7 @@ class FakeUpstreamResponse:
     """Stands in for an httpx streaming response: a status, headers and an empty body."""
     status_code = 200
     headers = {"content-type": "application/json"}
+    content = b"{}"
 
     async def aiter_raw(self):
         yield b"{}"
@@ -481,7 +507,7 @@ def test_a_toolless_messages_request_for_the_local_model_reaches_the_cloud_with_
     upstream = fake_upstream[-1]
     assert str(upstream.url).startswith("https://api.anthropic.com/v1/messages")
     assert json.loads(upstream.content)["model"] == "claude-sonnet-5-5"
-    assert "side request without tools -> cloud" in capsys.readouterr().out
+    assert "route=side:cloud" in capsys.readouterr().out
 
 
 def test_a_messages_request_with_a_tool_still_reaches_the_local_upstream(

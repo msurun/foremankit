@@ -177,6 +177,7 @@ def test_a_local_toolless_request_with_disabled_thinking_reaches_the_cloud_as_be
 def test_a_cloud_400_on_a_local_side_request_is_recorded_with_its_beta_header(gateway_dirs: Path, sent: list,
                                                                              monkeypatch):
     monkeypatch.setattr(gateway, "external_target", lambda body, cfg: None)
+    monkeypatch.setattr(gateway, "side_fallback_target", lambda cfg, current: current)
     _plan["https://api.anthropic.com"] = FakeResponse(400, b'{"error": "bad beta"}')
     beta = (b"anthropic-beta", b"context-1m-2025-08-07,prompt-caching-2024-07-31")
     response = send_through_gateway("/v1/messages", MESSAGE, (beta,))
@@ -193,3 +194,51 @@ def test_a_request_with_tools_in_external_mode_goes_to_kaggle_unchanged(gateway_
     send_through_gateway("/v1/messages", {**MESSAGE, "tools": [{"name": "Read"}]})
     assert len(sent) == 1 and urls(sent)[0].startswith("https://kaggle.example/v1/messages")
     assert json.loads(sent[0].content)["model"] == "main"
+
+
+def test_is_cloud_refusal_reads_a_json_refusal():
+    assert gateway.is_cloud_refusal(b'{"type": "message", "stop_reason": "refusal", "content": []}')
+
+
+def test_is_cloud_refusal_is_false_for_a_normal_end_turn():
+    assert not gateway.is_cloud_refusal(b'{"type": "message", "stop_reason": "end_turn"}')
+
+
+def test_is_cloud_refusal_finds_a_refusal_in_an_sse_stream():
+    stream = (b'event: message_delta\ndata: {"type": "message_delta", '
+              b'"delta": {"stop_reason": "refusal", "stop_sequence": null}}\n\n')
+    assert gateway.is_cloud_refusal(stream)
+    assert gateway.is_cloud_refusal(b'data: {"delta": {"stop_reason" : "refusal"}}')
+
+
+def test_is_cloud_refusal_is_false_for_garbage_and_non_bytes():
+    assert not gateway.is_cloud_refusal(b"\xff\xfe not json {")
+    assert not gateway.is_cloud_refusal(b"")
+    assert not gateway.is_cloud_refusal(None)  # type: ignore[arg-type]
+
+
+def test_a_cloud_refusal_falls_back_to_deepseek_and_is_recorded(gateway_dirs: Path, sent: list):
+    _plan["https://api.anthropic.com"] = FakeResponse(200, b'{"stop_reason": "refusal", "content": []}')
+    send_through_gateway("/v1/messages", MESSAGE)
+    assert urls(sent)[-1].startswith("https://deepseek.example/v1/messages")
+    records = list((gateway.state_dir() / gateway.ERRORS_DIR).glob("*-200.json"))
+    assert len(records) == 1
+    record = json.loads(records[0].read_text(encoding="utf-8"))
+    assert '"stop_reason": "refusal"' in record["answer"] and len(record["answer"]) <= 2000
+
+
+def test_a_local_side_request_refused_by_the_cloud_falls_back_to_deepseek(gateway_dirs: Path, sent: list,
+                                                                          monkeypatch):
+    monkeypatch.setattr(gateway, "external_target", lambda body, cfg: None)
+    _plan["https://api.anthropic.com"] = FakeResponse(200, b'{"stop_reason": "refusal", "content": []}')
+    send_through_gateway("/v1/messages", MESSAGE)
+    assert urls(sent)[0].startswith("https://api.anthropic.com/v1/messages")
+    assert urls(sent)[-1].startswith("https://deepseek.example/v1/messages")
+
+
+def test_a_local_side_request_with_a_normal_cloud_answer_is_returned_as_is(gateway_dirs: Path, sent: list,
+                                                                           monkeypatch):
+    monkeypatch.setattr(gateway, "external_target", lambda body, cfg: None)
+    _plan["https://api.anthropic.com"] = FakeResponse(200, b'{"stop_reason": "end_turn"}')
+    response = send_through_gateway("/v1/messages", MESSAGE)
+    assert response.body == b'{"stop_reason": "end_turn"}' and len(sent) == 1
