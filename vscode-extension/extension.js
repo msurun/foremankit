@@ -511,7 +511,6 @@ class Panel {
 
   configArgs({ action, role, name, url, accept, priority, model, fields, enabled, category, period, value, key, hours, max }) {
     const table = {
-      orchestrator: ['orchestrator', '--name', name || 'this'],
       budgetSet: ['budget-set', period, '--name', category, '--value', String(value)],
       fixModel: ['fix-model', '--name', name, '--model', model],
       orchestratorMode: ['orchestrator-mode', '--name', name, '--cwd', workspaceDir()],
@@ -718,7 +717,6 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <label>priority (lower = first) <input id="w_priority" type="number" value="10" min="1" max="99"></label></div>
 <div class="row"><button id="workerSave">Save worker</button><button class="secondary" id="workerCancel">Cancel</button></div></div>
 <div class="info">Local orchestrator runs on:</div>
-<div id="orchChoice"></div>
 <div class="info" style="margin-top:8px">Pair another PC<span class="q" data-for="tip8">?</span></div><div class="tip" id="tip8">it gets the lab key without copying files</div>
 <div id="fwLine" class="info"></div>
 <div class="row"><button class="secondary" id="pairFirewall">Open firewall (Private + Public)</button></div>
@@ -957,7 +955,7 @@ function showGpu(gpu) {
  function fillAdvanced(m) { for (const name of PARAMS) $('p_' + name).value = m[name] == null ? '' : m[name]; }
  function showRole(role) { for (const r of document.querySelectorAll('input[name=role]')) if (document.activeElement !== r) r.checked = r.value === role; }
  function showWorkers(list) {
-  if (list.error) return; const box = $('workers'); box.innerHTML = ''; showOrchestratorChoice(list);
+  if (list.error) return; const box = $('workers'); box.innerHTML = '';
   if (list.length === 0) { box.textContent = 'none configured'; box.className = 'info'; return; }
   for (const w of list) {
    const row = document.createElement('div'); row.className = 'worker';
@@ -1094,17 +1092,6 @@ function showGpu(gpu) {
   const bad = (s.preset.issues || []).length > 0;
   $('headDot').className = 'dot ' + (bad ? 'down' : 'up');
   $('headText').textContent = s.preset.current + ' | router ' + (s.router.up ? 'on' : 'off') + ' | ' + server + (headCost ? ' | ' + headCost : '');
- }
- function showOrchestratorChoice(list) {
-  const box = $('orchChoice'); box.innerHTML = '';
-  const options = [{ name: 'this', label: 'This PC', checked: !list.some((w) => w.orchestrator) }]
-   .concat(list.map((w) => ({ name: w.name, label: w.name + (w.up ? '' : ' (down)'), checked: w.orchestrator })));
-  for (const o of options) {
-   const l = document.createElement('label'); l.className = 'info'; l.style.marginRight = '10px';
-   const r = document.createElement('input'); r.type = 'radio'; r.name = 'orch'; r.checked = o.checked;
-   r.onchange = () => send({ type: 'config', action: 'orchestrator', name: o.name });
-   l.appendChild(r); l.appendChild(document.createTextNode(' ' + o.label)); box.appendChild(l);
-  }
  }
  $('pairFirewall').onclick = () => send({ type: 'pair', action: 'firewall' });
  $('pairHost').onclick = () => send({ type: 'pair', action: 'host' });

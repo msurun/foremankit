@@ -75,9 +75,7 @@ from foremankit.driver import local_drives
 from foremankit.gateway import DEFAULTS as GATEWAY_DEFAULTS
 from foremankit.gateway import (
     LOCAL_ROLE_FILE,
-    ORCHESTRATOR_FILE,
     local_role,
-    orchestrator_target,
 )
 from foremankit.night_run import read_night, start_night, stop_night
 from foremankit.nodes import (
@@ -194,7 +192,7 @@ def status() -> dict[str, Any]:
     """Everything the panel header shows."""
     port = int(_read_yaml(config_dir() / "orchestrator.yaml").get("port", 8081))
     return {"router": {"up": port_open(port), "port": port}, "server": server_status(), "context": context_usage(),
-            "direct_mode": direct_mode(), "role": local_role(), "delegation": delegation_switches(), "supervisor": supervisor_choice(), "night": night_status(),"orchestrator": orchestrator_status(), "orchestrator_mode": orchestrator_mode_status(), "preset": preset_status(), "prices": prices_status(), "budget": budget_status(), "llama_installed": llama_installed(), "kaggle": kaggle_status(),
+            "direct_mode": direct_mode(), "role": local_role(), "delegation": delegation_switches(), "supervisor": supervisor_choice(), "night": night_status(), "orchestrator_mode": orchestrator_mode_status(), "preset": preset_status(), "prices": prices_status(), "budget": budget_status(), "llama_installed": llama_installed(), "kaggle": kaggle_status(),
             "thinking": get_thinking()}
 
 
@@ -614,14 +612,13 @@ def list_workers() -> list[dict[str, Any]]:
     nodes = load_nodes()
     me = self_name(nodes)
     extra = load_workers()
-    chosen = (orchestrator_target() or {}).get("name")
     rows = []
     for name, entry in (nodes.get("nodes") or {}).items():
         if name != me:
             url = worker_url(name, entry or {})
             rows.append({"name": name, "url": url, "accept": (entry or {}).get("accept", "private"),
                          "priority": (entry or {}).get("priority"), "editable": name in extra,
-                         "enabled": worker_enabled(name), "orchestrator": name == chosen,
+                         "enabled": worker_enabled(name),
                          **worker_status(url, worker_key(entry or {}))})
     return rows
 
@@ -729,14 +726,6 @@ def set_worker_enabled(name: str, enabled: bool) -> str:
         raise ValueError(f"{name} is not a known worker")
     StateStore().update(lambda state: state.setdefault("toggles", {}).__setitem__(f"llm:{name}", "auto" if enabled else "off"))
     return f"worker {name} {'enabled' if enabled else 'disabled'}"
-
-
-def orchestrator_status() -> dict[str, Any]:
-    """Where Claude Code's local model runs: {"name": "this PC" or a worker name, "url", "up", "model"}."""
-    target = orchestrator_target()
-    if target is None:
-        return {"name": "this PC", "url": SERVER_URL}
-    return {"name": target.get("name", "?"), "url": target["url"], **worker_status(target["url"])}
 
 
 def orchestrator_mode_status() -> dict[str, Any]:
@@ -1100,22 +1089,6 @@ def set_orchestrator_mode(name: str, cwd: str = "") -> str:
     return f"orchestrator mode: {name}" + ("" if name in upstream.BUILTIN_MODES else " (router must be running; restart the Claude Code chat)")
 
 
-def set_orchestrator(name: str) -> str:
-    """Serve Claude Code from `name` (a worker of the pool, which must run its llama-server with -Share) or from this PC.
-
-    The gateway reads the file on every request: no restart. A remote machine needs the same FOREMANKIT_PEER_KEY."""
-    path = state_dir() / ORCHESTRATOR_FILE
-    if name in ("", "this", "this PC"):
-        path.unlink(missing_ok=True)
-        return "orchestrator: this PC"
-    row = next((worker for worker in list_workers() if worker["name"] == name), None)
-    if row is None or not row["url"]:
-        raise ValueError(f"{name} is not a known worker with an address")
-    path.write_text(json.dumps({"name": name, "url": row["url"]}), encoding="utf-8")
-    note = "" if row["up"] else " (it does not answer right now: start its llama-server with -Share)"
-    return f"orchestrator: {name} at {row['url']}{note}"
-
-
 @contextlib.contextmanager
 def state_lock(path: Path) -> Iterator[None]:
     """Serialize state mutations across processes with crash recovery in the state directory."""
@@ -1417,7 +1390,6 @@ def config_actions(args: argparse.Namespace) -> dict[str, Callable[[], str]]:
         "supervisor-set": lambda: set_supervisor_choice(args.action or ""),
         "escalation-set": lambda: set_escalation_control(args.name, args.model),
         "worker-test": lambda: test_worker(args.name),
-        "orchestrator": lambda: set_orchestrator(args.name),
         "fix-model": lambda: fix_model(args.name, args.model),
         "budget-set": lambda: set_budget(args.name, args.action or "", args.value),
         "orchestrator-mode": lambda: set_orchestrator_mode(args.name, args.cwd),
@@ -1460,7 +1432,7 @@ def add_server_arguments(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     """The command line of the panel: one action plus the options the actions read."""
     parser = argparse.ArgumentParser(prog="foremankit.panel")
-    parser.add_argument("what", choices=["status", "models", "command", "start-router", "stop-router", "stop-server", "start-server", "router-direct", "router-normal", "thinking", "role", "workers", "worker-add", "worker-remove", "worker-enable", "worker-test", "orchestrator", "orchestrator-mode", "preset-plan", "apply-preset", "mark-folder", "fix-model", "refresh-models", "budget-set", "profile-set", "delegations", "night-run", "pair-host", "pair-serve", "pair-state", "pair-find", "pair-join", "pair-firewall", "pair-firewall-status", "delegation-set", "supervisor-set", "escalation-set", "kaggle-set", "kaggle-test", "agent-runs", "agent-run-set", "agent-run-resume", "usage-refresh", "usage-mark"])
+    parser.add_argument("what", choices=["status", "models", "command", "start-router", "stop-router", "stop-server", "start-server", "router-direct", "router-normal", "thinking", "role", "workers", "worker-add", "worker-remove", "worker-enable", "worker-test", "orchestrator-mode", "preset-plan", "apply-preset", "mark-folder", "fix-model", "refresh-models", "budget-set", "profile-set", "delegations", "night-run", "pair-host", "pair-serve", "pair-state", "pair-find", "pair-join", "pair-firewall", "pair-firewall-status", "delegation-set", "supervisor-set", "escalation-set", "kaggle-set", "kaggle-test", "agent-runs", "agent-run-set", "agent-run-resume", "usage-refresh", "usage-mark"])
     parser.add_argument("action", nargs="?")
     parser.add_argument("--model", default="")
     parser.add_argument("--fields", default="{}", help="profile-set: JSON object of launch parameters")

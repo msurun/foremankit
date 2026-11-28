@@ -118,7 +118,7 @@
       <p class="desc">${text('slotsHelp')}</p>
       <div class="btns">${button('start', isStarting ? 'startBusy' : 'start', '', !!state.busy || isStarting)}${button('stop', 'stop', '', !!state.busy)}</div>${startFeedback()}
       ${roleControls(status.role)}<label class="swrow"><span>${text('share')}</span><input type="checkbox" name="share" data-act="nodes.draft" data-arg="share"${draft.share ? ' checked' : ''}></label>
-      <p class="desc">${text('shareHelp')}</p>${button('target', 'target', 'this')}
+      <p class="desc">${text('shareHelp')}</p>
       </div></section>`;
   }
 
@@ -163,7 +163,7 @@
       <dl class="kv"><div><dt>${text('accept')}</dt><dd>${FK.esc(worker.accept ?? FK.t('nodes.unknown'))}</dd></div>
       <div><dt>${text('priority')}</dt><dd>${FK.esc(worker.priority ?? FK.t('nodes.unknown'))} <span class="muted">${text('priorityHelp')}</span></dd></div>
       <div><dt>${text('speed')}</dt><dd>${text('unknown')}</dd></div></dl><p class="desc">${text('speedHelp')}</p>
-      <div class="btns">${button('target', worker.orchestrator ? 'targetCurrent' : 'target', worker.name)}
+      <div class="btns">
       ${worker.editable ? button('edit', 'edit', worker.name) + button('remove', 'remove', worker.name) : '<span class="desc">nodes.yaml</span>'}</div>
       ${worker.name === 'kaggle' ? kaggleForm(kaggle) : ''}</div>`;
   }
@@ -383,7 +383,6 @@
     // Removal is offered only for extra workers in the rendered cards.
     'nodes.remove': name => config('workerRemove', {name}),
     // The host uses "this" to select the local server.
-    'nodes.target': name => config('orchestrator', {name}),
     // Pairing host, discovery, and firewall keep their original actions.
     'nodes.pair': action => FK.post({type: 'pair', action}),
     // Stopping uses the same quick action as the legacy panel.

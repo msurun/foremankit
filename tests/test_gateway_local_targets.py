@@ -60,7 +60,6 @@ def test_for_model_without_pinned_model(monkeypatch, tmp_path):
 def test_refusal_with_pinned_model_and_local_url(monkeypatch, tmp_path):
     """Test refusal returns None when the model is pinned and local_url is set."""
     monkeypatch.setattr(gateway, "local_role", lambda: "worker")
-    monkeypatch.setattr(gateway, "orchestrator_target", lambda: None)
     cfg = {"pinned": "model1", "local_url": "http://192.168.1.1:8081"}
     assert gateway.refusal(cfg) is None
 
@@ -72,7 +71,6 @@ def test_refusal_with_pinned_model_and_empty_local_url(monkeypatch, tmp_path):
 def test_refusal_without_cfg(monkeypatch, tmp_path):
     """Test refusal returns the old behaviour when no cfg is provided."""
     monkeypatch.setattr(gateway, "local_role", lambda: "worker")
-    monkeypatch.setattr(gateway, "orchestrator_target", lambda: None)
     assert gateway.refusal() is not None
 
 def test_context_file_without_pinned_model(monkeypatch, tmp_path):

@@ -225,7 +225,7 @@
   // Describe available subsystems without implying that all of them are healthy.
   function subsystemPill(status) {
     if (status?.server?.starting) return pill('info', 'refresh', t('state.serverStarting'));
-    const isUp = status?.orchestrator?.up ?? status?.server?.up;
+    const isUp = status?.server?.up;
     if (typeof isUp === 'boolean') {
       return pill(isUp ? 'ok' : '', isUp ? 'check' : 'x',
         t(isUp ? 'state.serverUp' : 'state.serverDown'));
