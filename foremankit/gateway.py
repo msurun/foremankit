@@ -50,6 +50,7 @@ from foremankit.config import (
 from foremankit.gateway_trim import (
     is_main_loop,
     merge_system_messages,
+    fold_system_into_field,
     request_chars,
     shape_request,
     system_text,
@@ -523,7 +524,7 @@ def prepare_body(call: Call, data: dict[str, Any] | None, body: bytes, cfg: dict
             return data
     shaped, note = shape_local(data, cfg)
     if "messages" in shaped:
-        shaped = {**shaped, "messages": merge_system_messages(shaped["messages"])}
+        shaped = fold_system_into_field({**shaped, "messages": merge_system_messages(shaped["messages"])})
     call.note += note
     window = int(server_window(cfg) or cfg.get("context_tokens") or 0)
     where = {"mode": "local", "model": shaped.get("model", ""), "window": window}

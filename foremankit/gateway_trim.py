@@ -39,9 +39,18 @@ def thinking_wanted(data: dict[str, Any], by_effort: dict[str, bool]) -> bool | 
 
 
 def with_thinking(data: dict[str, Any], enabled: bool) -> dict[str, Any]:
-    """Copy of the request that tells llama-server's chat template to think (or not), whatever its start-up default is."""
+    """Copy of the request that switches thinking on or off for the local model.
+
+    Sets `chat_template_kwargs.enable_thinking` for llama-server's chat template. Strata's /v1/messages ignores
+    that kwarg, so when off the Anthropic `thinking: {"type": "disabled"}` is set too. When on, an explicit
+    disabled `thinking` is dropped so the server default applies; any other `thinking` is left untouched."""
     kwargs = {**(data.get("chat_template_kwargs") or {}), "enable_thinking": enabled}
-    return {**data, "chat_template_kwargs": kwargs}
+    copy = {**data, "chat_template_kwargs": kwargs}
+    if not enabled:
+        copy["thinking"] = {"type": "disabled"}
+    elif isinstance(copy.get("thinking"), dict) and copy["thinking"].get("type") == "disabled":
+        del copy["thinking"]
+    return copy
 
 
 def system_text(system: Any) -> str:
@@ -171,6 +180,17 @@ def merge_system_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     rest = [message for message in messages if message.get("role") not in SYSTEM_ROLES]
     joined = "\n\n".join(text for text in texts if text)
     return [{"role": "system", "content": joined}] + rest if joined else rest
+
+
+def fold_system_into_field(data: dict[str, Any]) -> dict[str, Any]:
+    """Merge a leading system message into the top-level `system` field when both exist: llama-server turns the
+    top-level field into a system message too, and two system messages make strict chat templates answer 500."""
+    messages = data.get("messages") or []
+    top = data.get("system")
+    if not system_text(top) or not messages or messages[0].get("role") != "system":
+        return data
+    folded = "\n\n".join(text for text in (system_text(top), system_text(messages[0].get("content"))) if text)
+    return {**data, "system": folded, "messages": messages[1:]}
 
 
 def request_chars(data: dict[str, Any]) -> int:

@@ -113,6 +113,17 @@ def test_merge_system_messages_already_correct_is_unchanged():
     assert trim.merge_system_messages(messages) == messages
 
 
+def test_fold_system_into_field_leaves_one_system_source():
+    data = {"system": "top", "messages": [{"role": "system", "content": "env"}, {"role": "user", "content": "hi"}]}
+    folded = trim.fold_system_into_field(data)
+    assert folded == {"system": "top\n\nenv", "messages": [{"role": "user", "content": "hi"}]}
+
+
+def test_fold_system_into_field_without_top_level_system_is_unchanged():
+    data = {"messages": [{"role": "system", "content": "env"}, {"role": "user", "content": "hi"}]}
+    assert trim.fold_system_into_field(data) == data
+
+
 # --- gateway_trim: keep_sections -------------------------------------------
 
 def test_keep_sections_picks_only_the_named_headings_case_insensitively():
@@ -422,6 +433,23 @@ def test_shape_local_sets_enable_thinking_per_request(tmp_path, monkeypatch):
     request = {"model": "claude-sonnet-5", "output_config": {"effort": "low"}, "messages": [{"role": "user", "content": "x"}]}
     shaped, note = gateway.shape_local(request, gateway.settings())
     assert shaped["chat_template_kwargs"] == {"enable_thinking": False} and "thinking=off" in note
+
+
+def test_with_thinking_off_also_sends_the_anthropic_disabled_field():
+    shaped = trim.with_thinking({"messages": []}, False)
+    assert shaped["thinking"] == {"type": "disabled"} and shaped["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_with_thinking_on_leaves_normal_thinking_untouched():
+    request = {"thinking": {"type": "enabled", "budget_tokens": 4000}}
+    shaped = trim.with_thinking(request, True)
+    assert shaped["thinking"] == {"type": "enabled", "budget_tokens": 4000}
+    assert shaped["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_with_thinking_on_drops_an_explicit_disabled_field():
+    shaped = trim.with_thinking({"thinking": {"type": "disabled"}}, True)
+    assert "thinking" not in shaped and shaped["chat_template_kwargs"] == {"enable_thinking": True}
 
 
 def test_worker_role_refuses_claude_code_requests_but_orchestrator_and_both_pass(tmp_path, monkeypatch):

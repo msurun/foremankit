@@ -255,5 +255,21 @@
     "ram_gib": 60,
     "note": "physical cores, t=8",
     "ctx_note": "2026-11-12: KV ~32 KB/token, 49152 = 7.6/8 GB; 73728 spills to shared RAM (prompt stalls)"
+  },
+  "amd ryzen 7 5800h with radeon graphics | nvidia geforce rtx 3070 laptop gpu | 8gb || ternary-bonsai-2.5-27b-ptq1_0": {
+    "host": "Neuron",
+    "tuned": "2026-11-29",
+    "model": "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf",
+    "ncmoe": null,
+    "threads": 8,
+    "cpu_mask": null,
+    "ctx": 51200,
+    "slots": 1,
+    "kv_cache": "q4_0",
+    "exe_dir": "LLAMA.PRISM",
+    "tg_tok_s": null,
+    "pp_tok_s": null,
+    "ram_gib": 60,
+    "note": "Prism fork (PTQ1_0 needs it); 1 slot, q4 KV, ~50k ctx; untuned speed"
   }
 }

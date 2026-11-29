@@ -48,6 +48,7 @@
     These values live in profiles.json (key = "cpu | gpu | vram"), not in this script: the launcher recognises the machine and
     applies its profile. On an unknown machine it warns and uses safe defaults; run `python tune_llama.py` there (15 min, AC power)
     and the next start uses the measured values. -IgnoreProfile forces the safe defaults; explicit parameters always win.
+    A profile can also set exe_dir (binary folder under llama\, e.g. LLAMA.PRISM for the Prism fork) and slots (-Slots default).
 
   Re-tune on another machine: `python tune_llama.py` measures n-cpu-moe for a model.
   Ask for ~22 GB of free RAM before starting (the check below warns when it is lower).
@@ -232,6 +233,11 @@ if ($prof) {
     if (-not $PSBoundParameters.ContainsKey('CpuMask')) { $CpuMask = [string]$prof.cpu_mask }
     if (-not $PSBoundParameters.ContainsKey('Ctx') -and $prof.ctx) { $Ctx = [int]$prof.ctx }
     if (-not $PSBoundParameters.ContainsKey('Temp') -and $prof.temp) { $Temp = [double]$prof.temp }
+    if (-not $PSBoundParameters.ContainsKey('Slots') -and $prof.slots) { $Slots = [int]$prof.slots }
+    if ($prof.exe_dir) {
+        $exe = Join-Path $here "$($prof.exe_dir)\llama-server.exe"
+        if (-not (Test-Path $exe)) { throw "Prism fork not installed: download llama-prism-*-bin-win-cuda-12.4-x64.zip from github.com/PrismML-Eng/llama.cpp releases into llama\$($prof.exe_dir)" }
+    }
 } else {
     Write-Warning "No tuned profile for this machine + model ('$fp'). Using safe defaults (llama-server --fit, automatic threads, no CPU pinning)."
     Write-Warning "For the best speed run:  python `"$here\tune_llama.py`"  (about 15 min, on AC power); the next start picks the result up."
