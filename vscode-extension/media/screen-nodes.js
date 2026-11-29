@@ -27,6 +27,8 @@
     'nodes.role': 'Rola serwera', 'nodes.orchestrator': 'Orkiestrator',
     'nodes.worker': 'Pracownik', 'nodes.both': 'Oba',
     'nodes.share': 'Udostępnij przy uruchomieniu',
+    'nodes.think': 'Myślenie (thinking)',
+    'nodes.thinkHelp': 'Wyłączone: szybciej i mniej tokenów, dobre do prostych zadań.',
     'nodes.slots': 'Liczba slotów (-np)',
     'nodes.slotsHelp': 'Tyle zapytań serwer obsłuży naraz; kontekst dzieli się po równo między sloty.',
     'nodes.slotsNow': 'Sloty: {0}, na slot {1} tokenów',
@@ -119,6 +121,8 @@
       <div class="btns">${button('start', isStarting ? 'startBusy' : 'start', '', !!state.busy || isStarting)}${button('stop', 'stop', '', !!state.busy)}</div>${startFeedback()}
       ${roleControls(status.role)}<label class="swrow"><span>${text('share')}</span><input type="checkbox" name="share" data-act="nodes.draft" data-arg="share"${draft.share ? ' checked' : ''}></label>
       <p class="desc">${text('shareHelp')}</p>
+      <label class="swrow"><span>${text('think')}</span><input type="checkbox" name="think" data-act="nodes.draft" data-arg="think"${draft.think === false ? '' : ' checked'}></label>
+      <p class="desc">${text('thinkHelp')}</p>
       </div></section>`;
   }
 
@@ -331,7 +335,7 @@
     const model = (FK.state.models || []).find(model => model.file === fields.model);
     if (model?.fits === false) return FK.toast(FK.t('nodes.cannotStart'));
     beginStarting(fields.model, element);
-    FK.post({type: 'quick', action: 'start-server', model: fields.model, share: fields.share, slots: Number(fields.slots) || 4});
+    FK.post({type: 'quick', action: 'start-server', model: fields.model, share: fields.share, think: fields.think !== false, slots: Number(fields.slots) || 4});
     FK.render(true);
   }
 

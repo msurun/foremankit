@@ -144,6 +144,12 @@ def test_slots_reach_the_launcher_and_the_router(startup: Path, monkeypatch, tmp
     assert json.loads((tmp_path / panel.LAUNCH_SLOTS_FILE).read_text(encoding="utf-8"))["slots"] == 2
 
 
+def test_thinking_is_on_by_default_and_off_passes_no_think() -> None:
+    """Thinking stays on unless the operator picks it off; off adds -NoThink to the launcher."""
+    assert "'-NoThink'" in panel.launcher_arguments("m.gguf", False, 4, think=False)
+    assert "'-NoThink'" not in panel.launcher_arguments("m.gguf", False, 4)
+
+
 @pytest.mark.parametrize("slots", [0, -1, panel.SLOTS_MAX + 1])
 def test_slots_out_of_range_are_refused_before_launch(startup: Path, slots: int) -> None:
     """A bad slot count is a panel error, and no server is started."""

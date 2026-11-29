@@ -421,7 +421,7 @@ class Panel {
     if (message.type === 'pair') { await this.runPair(message); return; }
     if (message.type === 'open' && FILES[message.file]) { await vscode.window.showTextDocument(vscode.Uri.file(FILES[message.file])); return; }
     if (message.type === 'thinking') { await this.quickAnswer(['thinking', '--levels', message.levels]); return; }
-    if (message.type === 'quick') await this.runQuick(message.action, message.model, message.share, message.slots);
+    if (message.type === 'quick') await this.runQuick(message.action, message.model, message.share, message.slots, message.think);
     if (message.type === 'terminal') await this.runLong(message);
     if (message.type === 'merge' || message.type === 'agentStart') await this.handleAgentAction(message);
   }
@@ -462,10 +462,10 @@ class Panel {
     return answer;
   }
 
-  async runQuick(action, model, share, slots) {
+  async runQuick(action, model, share, slots, think) {
     const needsReload = NEEDS_RELOAD.includes(action);
     if (CONFIRM_QUICK[action] && !(await this.confirm(CONFIRM_QUICK[action], RELOAD_BUTTON))) return;
-    const startArgs = [action, '--model', model].concat(share ? ['--share'] : [], slots ? ['--slots', String(slots)] : []);
+    const startArgs = [action, '--model', model].concat(share ? ['--share'] : [], think === false ? ['--no-think'] : [], slots ? ['--slots', String(slots)] : []);
     const answer = await this.quickAnswer(model ? startArgs : [action]);
     const text = 'ForemanKit: ' + (answer.error || answer.message);
     this.post({ type: 'toast', text, kind: answer.error ? 'error' : 'info' });
@@ -691,6 +691,7 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <details><summary class="info">Advanced</summary>
 <label class="info">slots (-np) <input id="slotsLab" type="number" min="1" max="16" step="1" value="4" style="width:4em"></label>
 <label class="info"><input type="checkbox" id="shareLab"> Share with the lab</label><span class="q" data-for="tip5">?</span><div class="tip" id="tip5">-Share: other PCs can use this server; needs FOREMANKIT_PEER_KEY</div>
+<label class="info"><input type="checkbox" id="thinkLab" checked> thinking</label>
 <div class="row"><button class="secondary" id="tune">Tune model + max context</button></div>
 <div class="info">Parameters of the selected model:</div>
 <div class="grid">
@@ -1120,7 +1121,7 @@ $('nightOn').onchange = () => send({ type: 'config', action: 'nightSet', enabled
   accept: $('w_accept').value, priority: Number($('w_priority').value) || 10 }); $('workerForm').style.display = 'none'; };
  $('models').onchange = showInfo;
  $('startServer').onclick = () => { startingUntil = Date.now() + 180000; showWaiting();
-  send({ type: 'quick', action: 'start-server', model: $('models').value, share: $('shareLab').checked, slots: Number($('slotsLab').value) || 4 }); };
+  send({ type: 'quick', action: 'start-server', model: $('models').value, share: $('shareLab').checked, think: $('thinkLab').checked, slots: Number($('slotsLab').value) || 4 }); };
  $('tune').onclick = () => send({ type: 'terminal', action: 'tune', model: $('models').value });
  $('routerStart').onclick = () => send({ type: 'quick', action: 'router-normal' });
  $('routerDirect').onclick = () => send({ type: 'quick', action: 'router-direct' });

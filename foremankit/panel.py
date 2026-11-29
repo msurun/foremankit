@@ -6,7 +6,7 @@ JSON this module prints. Keeping the logic here makes it testable and keeps the 
     status                  router up?, llama-server up (model, context size), context fill reported by the gateway
     models                  every .gguf next to llama/start-llama.ps1 with its tuned profile (speed, context, offload)
     command <action> ...    the PowerShell line the extension runs in a visible terminal (long jobs: start, tune, sweep)
-    start-router | stop-router | start-server --model F [--slots N] | stop-server | router-direct | router-normal
+    start-router | stop-router | start-server --model F [--slots N] [--no-think] | stop-server | router-direct | router-normal
     role <orchestrator|worker|both>    what the local server is for
     profile-set --model F --fields '{"ctx": 65536, "temp": 0.6}'    hand-picked launch parameters
     orchestrator --name <worker|this>    serve Claude Code from another machine of the lab
@@ -1305,15 +1305,16 @@ def remember_slots(slots: int) -> None:
     publish_json(state_dir() / LAUNCH_SLOTS_FILE, {"slots": slots, "at": time.time()})
 
 
-def launcher_arguments(model: str, share: bool, slots: int) -> str:
-    """The Start-Process -ArgumentList that runs start-llama.ps1 for one model, its slots and optional -Share."""
+def launcher_arguments(model: str, share: bool, slots: int, think: bool = True) -> str:
+    """The Start-Process -ArgumentList that runs start-llama.ps1 for one model, its slots, optional -Share and -NoThink."""
     script = LLAMA / "start-llama.ps1"
     share_flag = ",'-Share'" if share else ""
+    think_flag = "" if think else ",'-NoThink'"
     return (f"'-NoProfile','-ExecutionPolicy','Bypass','-File','\"{ps_quote(script)}\"','-Model','{ps_quote(model)}',"
-            f"'-NoMenu','-Replace','-MaxCtx','-Slots','{slots}'{share_flag}")   # -MaxCtx: dense models fill free VRAM
+            f"'-NoMenu','-Replace','-MaxCtx','-Slots','{slots}'{share_flag}{think_flag}")   # -MaxCtx: dense models fill free VRAM
 
 
-def start_server(model: str, share: bool = False, slots: int = SLOTS_DEFAULT) -> str:
+def start_server(model: str, share: bool = False, slots: int = SLOTS_DEFAULT, think: bool = True) -> str:
     """Start llama-server detached from VS Code: a terminal child dies when the window reloads (the router switch does that).
 
     The output goes to llama-server.log in the temp folder; -Replace swaps a server that is already running.
@@ -1328,7 +1329,7 @@ def start_server(model: str, share: bool = False, slots: int = SLOTS_DEFAULT) ->
     log = Path(tempfile.gettempdir()) / SERVER_LOG
     log.write_text("", encoding="utf-8")
     Path(f"{log}.err").write_text("", encoding="utf-8")
-    arguments = launcher_arguments(model, share, slots)
+    arguments = launcher_arguments(model, share, slots, think)
     # redirect at process level: PowerShell 5.1's `*>` turns the server's stderr lines into errors and stops the script.
     # Detached descendants must not keep the VS Code host's stdio pipes open.
     result = subprocess.run(["powershell", "-NoProfile", "-Command",
@@ -1340,7 +1341,8 @@ def start_server(model: str, share: bool = False, slots: int = SLOTS_DEFAULT) ->
         wait_for_server_start(log)
     remember_slots(slots)
     shared = " shared with the lab (-Share)" if share else ""
-    return f"starting {model} with {slots} slot(s){shared} (log: {log}); loading takes about a minute"
+    thinking = "" if think else " thinking off"
+    return f"starting {model} with {slots} slot(s){shared}{thinking} (log: {log}); loading takes about a minute"
 
 
 def stop_llama_server() -> None:
@@ -1357,10 +1359,10 @@ def start_strata(model: str, share: bool) -> str:
     return message
 
 
-def run_quick(action: str, model: str = "", share: bool = False, slots: int = SLOTS_DEFAULT) -> str:
+def run_quick(action: str, model: str = "", share: bool = False, slots: int = SLOTS_DEFAULT, think: bool = True) -> str:
     """Execute a quick action and return one line saying what happened."""
     if action == "start-server":
-        return start_server(model, share, slots)
+        return start_server(model, share, slots, think)
     if action in ("router-direct", "router-normal"):
         return set_direct_mode(action == "router-direct")
     if action == "stop-server":
@@ -1427,6 +1429,7 @@ def add_server_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--share", action="store_true", help="start-server: listen on the LAN with the lab key (-Share)")
     parser.add_argument("--slots", type=int, default=SLOTS_DEFAULT,
                         help="start-server: parallel slots (llama-server -np, 1-16); the context is shared between them")
+    parser.add_argument("--no-think", action="store_true", help="start-server: start llama-server with thinking off (-NoThink)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1500,7 +1503,7 @@ def action_output(args: argparse.Namespace, answers: dict[str, Callable[[], Any]
     if args.what == "thinking":
         return {"message": set_thinking(parse_levels(args.levels))}
     try:
-        return {"message": run_quick(args.what, args.model, args.share, args.slots)}
+        return {"message": run_quick(args.what, args.model, args.share, args.slots, think=not args.no_think)}
     except (ValueError, OSError) as problem:
         return {"error": str(problem)}
 
