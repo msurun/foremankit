@@ -6,6 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
+from . import driver
 from . import speed as speed_module
 from .nodes import Node
 from .providers import NodeProbe, normalize_toggle
@@ -80,7 +81,8 @@ class NodeSelector:
     def llm_entries(self, ctx: CallContext, state: dict[str, Any], skipped: list[str]) -> list[str]:
         """The chain entry `llm` becomes `llm@<node>` for every node that is on, accepts this data level and answers,
         the one that should finish first coming first: estimated time from the node's measured speed (a busy
-        server counts `llm.queue_penalty_s` more); equal estimates go to the higher-priority machine."""
+        server counts `llm.queue_penalty_s` more); equal estimates go to the higher-priority machine. While the local
+        orchestrator drives, this machine's own server is left out: it is the orchestrator itself."""
         nodes = self.router.nodes()
         if not nodes:
             skipped.append("llm(no node configured)")
@@ -92,15 +94,25 @@ class NodeSelector:
 
     def _usable_nodes(self, nodes: list[Node], sensitivity: str, state: dict[str, Any], skipped: list[str]) -> list[Node]:
         usable = []
+        orchestrating = driver.local_drives()
         for node in nodes:
-            toggle, source = self.is_enabled(node, state)
-            if toggle == "off":
-                skipped.append(f"{node.entry}(disabled ({source}))")
-            elif not node.accepts(sensitivity):
-                skipped.append(f"{node.entry}(accepts up to {node.accept})")
+            reason = self._skip_reason(node, sensitivity, state, orchestrating)
+            if reason:
+                skipped.append(reason)
             else:
                 usable.append(node)
         return usable
+
+    def _skip_reason(self, node: Node, sensitivity: str, state: dict[str, Any], orchestrating: bool) -> str | None:
+        """Why `node` is not used for this call, or None when it is usable."""
+        toggle, source = self.is_enabled(node, state)
+        if toggle == "off":
+            return f"{node.entry}(disabled ({source}))"
+        if orchestrating and node.is_self:
+            return f"{node.entry}(runs the local orchestrator)"
+        if not node.accepts(sensitivity):
+            return f"{node.entry}(accepts up to {node.accept})"
+        return None
 
     @staticmethod
     def _reachable(usable: list[Node], probes: list[NodeProbe], skipped: list[str]) -> list[tuple[Node, NodeProbe]]:

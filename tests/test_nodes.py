@@ -252,6 +252,19 @@ def test_an_unlisted_machine_uses_the_lab_nodes(lab, make_router, mock):
     assert ask(make_router(resolver=private_lan))["node"] == "legion"
 
 
+def test_this_machine_is_skipped_while_the_local_orchestrator_drives(lab, make_router, monkeypatch):
+    lab("firefly")
+    router = make_router(resolver=private_lan)
+    monkeypatch.setattr("foremankit.selection.driver.local_drives", lambda: True)
+    skipped = []
+    usable = router.selector._usable_nodes(router.nodes(), "private", {}, skipped)
+    assert "firefly" not in [node.name for node in usable]
+    assert any("firefly" in reason and "runs the local orchestrator" in reason for reason in skipped)
+    monkeypatch.setattr("foremankit.selection.driver.local_drives", lambda: False)
+    usable = router.selector._usable_nodes(router.nodes(), "private", {}, [])
+    assert "firefly" in [node.name for node in usable]
+
+
 # ---------------------------------------------------------------- the loan rule between machines of different priority
 
 def test_the_less_important_machine_does_not_borrow_while_the_owner_is_busy(lab, make_router, mock):

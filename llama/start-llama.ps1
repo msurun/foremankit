@@ -31,7 +31,7 @@
                      1-2 tok/s when free RAM is low (page thrashing); measured on the author's machines.
     -ngl 99 -fa on   all non-expert layers on GPU, flash attention.
     --jinja          chat template embedded in the GGUF (ChatML + <think> + XML tool calls).
-    sampling         top_k 20 / top_p 0.95 are embedded in the GGUF; temperature lowered to 0.6 for code/data work.
+    sampling         top_p 0.95 is embedded in the GGUF; temp and top_k come from the profile (defaults 0.6 / 20; Gemma 1.0 / 64).
     -Slots N         parallel slots (-np, default 4); the context -c is shared between slots.
     -c 32768         hybrid attention: only 10 of 40 layers keep a KV cache, so a long context is cheap.
                      Context vs speed (RTX 3070 8 GB, Q4_K_XL, q8_0 KV, ncmoe 34, 2026-10-12): 32k 29.3, 64k 27.8, 128k 21-22 tok/s;
@@ -66,6 +66,7 @@ param(
     [string]$CpuMask = '',                     # from the machine profile unless given; '' = no pinning
     [switch]$IgnoreProfile,                    # skip profiles.json (safe defaults: --fit, auto threads)
     [double]$Temp  = 0.6,
+    [int]$TopK = 20,
     [switch]$NoThink,
     [int]$ThinkBudget = 0,                     # >0: thinking on, at most this many thinking tokens per answer (not with -NoThink)
     [string]$KvCache = '',                     # e.g. q8_0: KV cache quantisation (overrides the profile); halves KV memory
@@ -233,6 +234,7 @@ if ($prof) {
     if (-not $PSBoundParameters.ContainsKey('CpuMask')) { $CpuMask = [string]$prof.cpu_mask }
     if (-not $PSBoundParameters.ContainsKey('Ctx') -and $prof.ctx) { $Ctx = [int]$prof.ctx }
     if (-not $PSBoundParameters.ContainsKey('Temp') -and $prof.temp) { $Temp = [double]$prof.temp }
+    if (-not $PSBoundParameters.ContainsKey('TopK') -and $prof.top_k) { $TopK = [int]$prof.top_k }
     if (-not $PSBoundParameters.ContainsKey('Slots') -and $prof.slots) { $Slots = [int]$prof.slots }
     if ($prof.exe_dir) {
         $exe = Join-Path $here "$($prof.exe_dir)\llama-server.exe"
@@ -257,7 +259,7 @@ $argv = @(
     '--jinja',
     '-fa', 'on',
     '-np', $Slots,
-    '--temp', $Temp, '--top-p', 0.95, '--top-k', 20, '--min-p', 0,
+    '--temp', $Temp, '--top-p', 0.95, '--top-k', $TopK, '--min-p', 0,
     '--no-webui'
 )
 if ($fitCtx) { $argv += @('-c', 0, '--fit-ctx', ($Slots * 4096), '--fit-target', 512) }   # floor 4k per slot, 512 MiB VRAM margin
