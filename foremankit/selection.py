@@ -20,6 +20,16 @@ DEFAULT_GEN_TPS = 10.0             # tokens written per second, when a node has 
 DEFAULT_QUEUE_PENALTY_S = 30.0     # added to the estimate of a node that is generating for someone else
 UNLIMITED_INPUT_TOKENS = 10 ** 9
 UNLIMITED_SECONDS = 1e9
+ORCHESTRATOR_SESSIONS_ENV = "FOREMANKIT_LOCAL_SESSIONS"
+
+
+def orchestrator_sessions() -> int:
+    """Local orchestrator sessions this machine's server runs (env FOREMANKIT_LOCAL_SESSIONS, default 1)."""
+    try:
+        sessions = int(os.environ.get(ORCHESTRATOR_SESSIONS_ENV, "1"))
+    except ValueError:
+        return 1
+    return max(sessions, 1)
 
 
 def estimate_seconds(speed: dict[str, Any] | None, est_in: int, max_out: int) -> float:
@@ -82,7 +92,7 @@ class NodeSelector:
         """The chain entry `llm` becomes `llm@<node>` for every node that is on, accepts this data level and answers,
         the one that should finish first coming first: estimated time from the node's measured speed (a busy
         server counts `llm.queue_penalty_s` more); equal estimates go to the higher-priority machine. While the local
-        orchestrator drives, this machine's own server is left out: it is the orchestrator itself."""
+        orchestrator drives, this machine's own server is left out unless its server has more slots than orchestrator sessions."""
         nodes = self.router.nodes()
         if not nodes:
             skipped.append("llm(no node configured)")
@@ -109,7 +119,9 @@ class NodeSelector:
         if toggle == "off":
             return f"{node.entry}(disabled ({source}))"
         if orchestrating and node.is_self:
-            return f"{node.entry}(runs the local orchestrator)"
+            sessions = orchestrator_sessions()
+            if node.max_concurrent <= sessions:
+                return f"{node.entry}(runs the local orchestrator; {node.max_concurrent} slot(s) for {sessions} session(s))"
         if not node.accepts(sensitivity):
             return f"{node.entry}(accepts up to {node.accept})"
         return None

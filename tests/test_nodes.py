@@ -265,6 +265,23 @@ def test_this_machine_is_skipped_while_the_local_orchestrator_drives(lab, make_r
     assert "firefly" in [node.name for node in usable]
 
 
+def test_this_machine_serves_itself_when_its_server_has_more_slots_than_sessions(lab, make_router, monkeypatch):
+    lab("firefly")
+    router = make_router(resolver=private_lan)
+    monkeypatch.setattr("foremankit.selection.driver.local_drives", lambda: True)
+    nodes = router.nodes()
+    for node in nodes:
+        if node.name == "firefly":
+            node.max_concurrent = 2
+    usable = router.selector._usable_nodes(nodes, "private", {}, [])
+    assert "firefly" in [node.name for node in usable]
+    monkeypatch.setenv("FOREMANKIT_LOCAL_SESSIONS", "2")
+    skipped = []
+    usable = router.selector._usable_nodes(nodes, "private", {}, skipped)
+    assert "firefly" not in [node.name for node in usable]
+    assert any("firefly" in reason and "runs the local orchestrator" in reason for reason in skipped)
+
+
 # ---------------------------------------------------------------- the loan rule between machines of different priority
 
 def test_the_less_important_machine_does_not_borrow_while_the_owner_is_busy(lab, make_router, mock):
